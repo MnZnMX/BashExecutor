@@ -1,0 +1,8 @@
+[
+  {
+    "name": "示例 · 环境检查",
+    "cwd": "~",
+    "timeout": 60,
+    "commands": ["pwd", "whoami", "uname -sr"]
+  }
+]

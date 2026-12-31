@@ -1,0 +1,7 @@
+/logs/
+/commands/*
+!/commands/groups.example.json
+__pycache__/
+*.py[cod]
+.venv/
+.env
