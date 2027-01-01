@@ -31,6 +31,8 @@ import {
 } from "./groups";
 const menu = ref<InstanceType<typeof ContextMenu>>();
 const props = defineProps<{
+  scheme?: string;
+  separations?: string[][];
   groups: Group[];
   targets: Target[];
   active?: number;
@@ -42,6 +44,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   launch: [job: Job, target: number, queue: boolean];
   cancel: [];
+  store: [steps: import("./groups").DraftStep[]];
 }>();
 let seq = 0;
 function instance(g: Group) {
@@ -139,6 +142,20 @@ const entries = computed(() => {
     };
   });
 });
+props.separations?.forEach((keys, i) => {
+  for (const k of keys) split.add(items.value[i].id + ":" + k);
+});
+function storeScheme() {
+  emit(
+    "store",
+    items.value.map((x) => ({
+      group: x.g,
+      split: x.fields
+        .filter((f) => split.has(x.id + ":" + f.key))
+        .map((f) => f.key),
+    })),
+  );
+}
 // A transferred snapshot may bind the same key differently per instance.
 if (props.bindings) {
   items.value.forEach((item, i) => {
@@ -280,12 +297,19 @@ function instanceMenu(e: MouseEvent, i: number) {
       <ListOrdered />
       <div class="spacer">
         <b>{{
-          trial ? "草稿试运行 · 确认后实际执行" : "批量执行预览"
+          trial
+            ? "草稿试运行 · 确认后实际执行"
+            : scheme
+              ? "方案 · " + scheme
+              : "批量执行预览"
         }}</b><br /><small
           >{{ items.length }} 个命令组 · {{ count }} 条命令 · 失败即停 ·
           超时重试 1 次</small
         >
       </div>
+      <button v-if="!trial && !bindings" title="保存方案" @click="storeScheme">
+        保存方案
+      </button>
       <button :class="{ chosen: !expanded }" @click="expanded = false">
         原始命令</button
       ><button

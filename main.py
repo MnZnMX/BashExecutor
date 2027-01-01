@@ -35,7 +35,12 @@ def save(groups, folders=None):
     if folders is None:
         folders = library(DB)[1] if DB.exists() else []
     paths = sorted(set(folders) | {g["folder"] for g in groups if "folder" in g})
-    data = json.dumps(dict(version=2, groups=groups, folders=paths) if paths else groups, ensure_ascii=False, indent=2)
+    previous = json.loads(DB.read_text(encoding="utf-8-sig")) if DB.exists() else []
+    schemes = previous.get("schemes", []) if isinstance(previous, dict) else []
+    payload = dict(version=2, groups=groups, folders=paths) if paths or schemes else groups
+    if schemes:
+        payload["schemes"] = schemes
+    data = json.dumps(payload, ensure_ascii=False, indent=2)
     DB.parent.mkdir(exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=DB.parent, delete=False) as f:
         tmp = Path(f.name)
@@ -69,7 +74,7 @@ def edit(old=None):
     cmds = old["commands"].copy()
     flags = [i in old.get("disabled",[]) for i in range(len(cmds))]
     notes = old.get("notes", [""]*len(cmds)).copy()
-    for key in ("folder","id"):
+    for key in ("folder","id","favorite"):
         if key in old:
             result[key] = old[key]
     if "mode" in old:

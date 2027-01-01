@@ -2,9 +2,25 @@
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ArrowRightLeft, ArchiveRestore } from "lucide-vue-next";
-import { decodeLibrary, type Group, folders, inside, modes } from "./groups";
-import { plan, merge, unpack, pack, same, type Row } from "./transfer";
+import {
+  type Scheme,
+  decodeLibrary,
+  type Group,
+  folders,
+  inside,
+  modes,
+} from "./groups";
+import {
+  importSchemes,
+  plan,
+  merge,
+  unpack,
+  pack,
+  same,
+  type Row,
+} from "./transfer";
 const props = defineProps<{
+  schemes: Scheme[];
   groups: Group[];
   dirs: string[];
   chosen: Group[];
@@ -14,7 +30,7 @@ const props = defineProps<{
   loaded: boolean;
 }>();
 const emit = defineEmits<{
-  save: [list: Group[], restore: boolean, paths: string[]];
+  save: [list: Group[], restore: boolean, paths: string[], schemes: Scheme[]];
   cancel: [];
   switch: [mode: string];
 }>();
@@ -36,6 +52,7 @@ const emptyLeaves = props.dirs.filter(
     !props.dirs.some((child) => child.startsWith(d + "/")),
 );
 const chosenDirs = ref<string[]>(props.chosen.length ? [] : [...emptyLeaves]);
+const restored = ref<Scheme[]>([]);
 const sourceDirs = ref<string[]>([]);
 const importedDirs = computed(() =>
   sourceDirs.value.map((d) => (target.value ? target.value + "/" + d : d)),
@@ -118,6 +135,7 @@ const exportData = computed(() => {
           notes.value,
           legacy.value,
           chosenDirs.value,
+          props.schemes,
         ),
         null,
         2,
@@ -192,7 +210,9 @@ async function loadFile() {
     const data = await f.text();
     if (request !== ticket) return;
     incoming.value = unpack(data);
-    sourceDirs.value = decodeLibrary(data).paths.filter(
+    const lib = decodeLibrary(data);
+    restored.value = lib.schemes;
+    sourceDirs.value = lib.paths.filter(
       (d) => !incoming.value.some((g) => inside(g.folder || "", d)),
     );
     if (!incoming.value.length && !sourceDirs.value.length)
@@ -212,7 +232,9 @@ async function readVersion() {
     const raw = await invoke<string>("read_backup", { key: id });
     if (id !== key.value) return;
     incoming.value = unpack(raw);
-    sourceDirs.value = decodeLibrary(raw).paths;
+    const lib = decodeLibrary(raw);
+    sourceDirs.value = lib.paths;
+    restored.value = lib.schemes;
     compare();
     ready.value = true;
   } catch (e) {
@@ -242,6 +264,20 @@ watch(
   },
   { immediate: true },
 );
+const addedPlans = computed(() => {
+  if (!ready.value || props.mode !== "导入" || !restored.value.length)
+    return [];
+  try {
+    return importSchemes(
+      props.schemes,
+      restored.value,
+      rows.value,
+      merge(props.groups, rows.value),
+    ).slice(props.schemes.length);
+  } catch {
+    return [];
+  }
+});
 function apply() {
   try {
     const next = restore.value
@@ -259,7 +295,15 @@ function apply() {
     )
       return;
     issue.value = "";
-    emit("save", next, restore.value, importedDirs.value);
+    emit(
+      "save",
+      next,
+      restore.value,
+      importedDirs.value,
+      restore.value
+        ? restored.value
+        : importSchemes(props.schemes, restored.value, rows.value, next),
+    );
   } catch (e) {
     issue.value = String(e);
   }
@@ -308,7 +352,7 @@ const diff = computed(() => {
     </div>
     <small v-if="mode === '导出' && saved" class="mint">{{ saved }}</small>
     <small v-if="restore" class="warn"
-      >恢复会覆盖当前命令组和目录归属，不影响终端、历史和软件设置。保存前会备份已有文件。</small
+      >恢复会覆盖当前命令组、收藏、执行方案和目录归属，不影响终端、历史和软件设置。保存前会备份已有文件。</small
     >
     <template v-if="mode === '导出'">
       <div class="studio-body">
@@ -376,8 +420,14 @@ const diff = computed(() => {
           >
           <small v-if="legacy" class="warn">v1 会去掉文件夹、注释和 ID。</small>
           <small
-            >{{ personal ? "包含普通参数默认值" : "不含参数默认值" }} ·
-            不含历史与日志</small
+            >{{
+              personal
+                ? legacy
+                  ? "仅包含普通参数默认值"
+                  : "包含收藏、引用完整的方案和普通参数默认值"
+                : "不含参数默认值"
+            }}
+            · 不含历史与日志</small
           >
           <p class="warn">
             请检查命令、路径和注释中的敏感信息。仅按常见字段名过滤默认值。
@@ -489,6 +539,14 @@ const diff = computed(() => {
       >恢复后移除目录 ·
       {{ dirs.filter((d) => !importedDirs.includes(d)).join("、") }}</small
     >
+    <small
+      v-if="ready && mode === '导入' && restored.length"
+      class="dir-summary"
+      >导入方案 {{ addedPlans.length }} / {{ restored.length }} ·
+      {{
+        addedPlans.map((s) => s.name).join("、")
+      }}（跳过重复方案及缺少引用的方案）</small
+    >
     <div v-if="issue || error" class="bad">{{ issue || error }}</div>
     <div class="row actions">
       <small class="spacer">{{
@@ -501,7 +559,11 @@ const diff = computed(() => {
               : "")
           : ready
             ? restore
-              ? "完整恢复 " + incoming.length + " 组 · 将先备份当前文件"
+              ? "完整恢复 " +
+                restored.length +
+                " 个方案 · " +
+                incoming.length +
+                " 组 · 将先备份当前文件"
               : "新增 " +
                 count("add") +
                 " · 副本 " +
@@ -527,7 +589,9 @@ const diff = computed(() => {
         v-else
         class="primary"
         :disabled="
-          !ready || busy || (!restore && !pending && !importedDirs.length)
+          !ready ||
+          busy ||
+          (!restore && !pending && !importedDirs.length && !addedPlans.length)
         "
         @click="apply"
       >

@@ -1,4 +1,5 @@
 export type Group = {
+  favorite?: boolean;
   id?: string;
   folder?: string;
   mode?: "inherit" | "new" | "always";
@@ -121,6 +122,7 @@ export function validate(list: Group[]) {
             "name",
             "id",
             "folder",
+            "favorite",
             "cwd",
             "timeout",
             "commands",
@@ -133,6 +135,8 @@ export function validate(list: Group[]) {
       )
     )
       throw Error("请填写有效名称并使用 CLI v1 格式");
+    if (g.favorite !== undefined && typeof g.favorite !== "boolean")
+      throw Error("收藏标记无效");
     if (g.folder !== undefined) checkFolder(g.folder);
     if (g.id !== undefined) {
       if (
@@ -197,6 +201,42 @@ export function validate(list: Group[]) {
   return list;
 }
 export const parse = (s: string) => decodeLibrary(s).groups;
+export type Scheme = { name: string; steps: { id: string; split: string[] }[] };
+export type DraftStep = { group: Group; split: string[] };
+export function schemesOf(value: unknown): Scheme[] {
+  if (value === undefined) return [];
+  const seen = new Set<string>();
+  if (!Array.isArray(value)) throw Error("执行方案列表无效");
+  return value.map((s) => {
+    if (
+      typeof s?.name !== "string" ||
+      !s.name.trim() ||
+      s.name.trim() !== s.name ||
+      s.name.length > 60 ||
+      !printable(s.name) ||
+      seen.has(s.name) ||
+      !Array.isArray(s.steps) ||
+      !s.steps.length
+    )
+      throw Error("执行方案名称或步骤无效");
+    seen.add(s.name);
+    return {
+      name: s.name,
+      steps: s.steps.map((a: any) => {
+        if (
+          typeof a?.id !== "string" ||
+          !/^[A-Za-z0-9_-]{1,80}$/.test(a.id) ||
+          !Array.isArray(a.split) ||
+          a.split.some(
+            (k: unknown) => typeof k !== "string" || !/^\w+$/.test(k),
+          )
+        )
+          throw Error("方案引用或参数绑定无效");
+        return { id: a.id, split: [...a.split] };
+      }),
+    };
+  });
+}
 export function decodeLibrary(s: string) {
   const data = JSON.parse(s.replace(/^\uFEFF/, ""));
   const old = Array.isArray(data);
@@ -205,12 +245,28 @@ export function decodeLibrary(s: string) {
   if (!Array.isArray(paths)) throw Error("文件夹格式无效");
   paths.forEach(checkFolder);
   const groups = validate(old ? data : data.groups);
-  return { groups, paths: folders(groups, paths), old };
+  return {
+    groups,
+    paths: folders(groups, paths),
+    old,
+    schemes: schemesOf(data.schemes),
+  };
 }
-export function libraryData(list: Group[], paths: string[]) {
+export function libraryData(
+  list: Group[],
+  paths: string[],
+  schemes: Scheme[] = [],
+) {
   const dirs = folders(list, paths);
   dirs.forEach(checkFolder);
   validate(list);
+  if (schemes.length)
+    return {
+      version: 2,
+      groups: list,
+      folders: dirs,
+      schemes: schemesOf(schemes),
+    };
   return dirs.length ? { version: 2, groups: list, folders: dirs } : list;
 }
 export function unique(name: string, list: Group[]) {

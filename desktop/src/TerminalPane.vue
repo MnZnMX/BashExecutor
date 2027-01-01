@@ -53,6 +53,8 @@ const term = new Terminal({
     selectionBackground: "#395556",
   },
 });
+import { commandSelection } from "./commandSelection";
+const selectInput = commandSelection(term);
 const fit = new FitAddon();
 const soft = { ...term.options.theme };
 watch(
@@ -238,6 +240,19 @@ function paneMenu(e: MouseEvent, body: boolean) {
   if (status.value.phase === "closed")
     actions.push(["重新连接", () => emit("reconnect")]);
   if (body) {
+    actions.push([
+      "全选当前命令",
+      () => {
+        if (
+          !["ready", "editing"].includes(status.value.phase) ||
+          !selectInput()
+        ) {
+          term.clearSelection();
+          message.value = "没有可识别的 Bash 输入，请在提示符后输入命令";
+          failed.value = false;
+        }
+      },
+    ]);
     const selection = term.getSelection();
     if (selection) actions.push(["复制选中文本", () => copyText(selection)]);
     if (live && !question.value) actions.push(["粘贴", pasteText]);

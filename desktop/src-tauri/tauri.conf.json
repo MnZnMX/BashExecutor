@@ -1,6 +1,6 @@
 {
   "productName": "BashExecutor",
-  "version": "2.0.0-alpha.9",
+  "version": "2.0.0-alpha.10",
   "identifier": "io.github.mnznmx.bashexecutor",
   "build": {
     "beforeDevCommand": "pnpm dev",

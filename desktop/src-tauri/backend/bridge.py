@@ -43,7 +43,7 @@ def shell(control, example, clean, cwd):
     if not clean:
         lines.append('if [[ -r ~/.bashrc ]]; then source ~/.bashrc; fi')
     lines.extend([
-        r"""PS1='\[\e[32m\]\u@\h\[\e[0m\]:\[\e[94m\]\w\[\e[0m\]\$ '""",
+        r"""PS1='\[\e[32m\]\u@\h\[\e[0m\]:\[\e[94m\]\w\[\e[0m\]\$ \[\e]133;B\a\]'""",
         "HISTFILE=/dev/null",
         HOOK,
     ])

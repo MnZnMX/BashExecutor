@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vAutoSelect } from "./autofocus";
 import ContextMenu from "./ContextMenu.vue";
 import { computed, ref } from "vue";
 import {
@@ -328,6 +329,27 @@ function workspaceMenu(e: MouseEvent, w?: Workspace) {
   if (w) actions.push(["关闭工作区", () => closeWorkspace(w)]);
   menu.value?.show(e, actions);
 }
+const dragging = ref<string[]>([]),
+  over = ref(0);
+function drag(names: string[]) {
+  dragging.value = names;
+  over.value = 0;
+}
+function hoverPane(e: DragEvent, p: Pane, drop = false) {
+  if (
+    !dragging.value.length ||
+    !e.dataTransfer?.types.includes("application/x-be-groups")
+  )
+    return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.dataTransfer.dropEffect = p.done ? "none" : "copy";
+  over.value = p.done ? 0 : p.id;
+  if (drop) {
+    if (!p.done) library.value?.dropGroups(dragging.value, p.id);
+    drag([]);
+  }
+}
 if (prefs.auto) add();
 </script>
 
@@ -346,7 +368,7 @@ if (prefs.auto) add();
         placeholder="输入名称，最多 40 字"
         maxlength="40"
         v-model="label"
-        :ref="(el) => (el as HTMLInputElement)?.focus()"
+        v-auto-select
       />
       <div class="row actions">
         <button type="button" @click="renameTarget = undefined">取消</button
@@ -355,7 +377,7 @@ if (prefs.auto) add();
     </form>
   </div>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α9</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α10</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
     <div
@@ -366,6 +388,7 @@ if (prefs.auto) add();
         ref="library"
         :targets="panes"
         :active="focused?.id"
+        @drag="drag"
         @launch="launch"
       />
     </div>
@@ -384,6 +407,9 @@ if (prefs.auto) add();
         <button
           v-for="(w, i) in spaces"
           :key="w.id"
+          @dragenter="
+            dragging.length && (library?.terminal(), (current = w.id))
+          "
           @contextmenu.stop="workspaceMenu($event, w)"
           :class="{ active: !editing && w.id === current }"
           @click="
@@ -434,6 +460,13 @@ if (prefs.auto) add();
         :key="p.id"
         v-show="!!layout.panels[p.id]"
         :style="layout.panels[p.id]"
+        :class="{ 'drop-target': over === p.id }"
+        :data-drop-label="
+          '松开预览 ' + dragging.length + ' 组 → ' + p.title + ' · ' + p.id
+        "
+        @dragover.capture="hoverPane($event, p)"
+        @dragleave="over === p.id && (over = 0)"
+        @drop.capture="hoverPane($event, p, true)"
         :id="p.id"
         :title="p.title"
         :job="p.job"

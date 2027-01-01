@@ -43,6 +43,17 @@ class Tests(unittest.TestCase):
         backup = next((main.DB.parent/"backups").glob("*.json"))
         self.assertEqual(main.library(backup), ([], folders))
 
+    def test_scheme_preservation(self):
+        import json
+        g = dict(self.g, id="abc", favorite=True)
+        main.save([g])
+        schemes = [{"name":"Demo", "steps":[{"id":"abc","split":[]}]}]
+        main.DB.write_text(json.dumps(dict(version=2, groups=[g], folders=[], schemes=schemes)))
+        main.save([dict(main.load(main.DB)[0], name="renamed")])
+        data = json.loads(main.DB.read_text())
+        self.assertEqual(data["schemes"], schemes)
+        self.assertTrue(data["groups"][0]["favorite"])
+
     def test_folder_backup(self):
         g = dict(self.g, folder="开发/环境", id="local")
         main.save([g])

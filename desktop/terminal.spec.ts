@@ -19,6 +19,7 @@ vi.mock("@xterm/addon-fit", () => ({
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options = {};
+    parser = { registerOscHandler: vi.fn() };
     focus = mock.focus;
     paste = mock.paste;
     open() {}

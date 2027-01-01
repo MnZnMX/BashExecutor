@@ -1329,3 +1329,40 @@ aside > h2 {
   max-width: 420px;
   gap: 14px;
 }
+
+.quick button {
+  flex: 1;
+  justify-content: center;
+}
+.entry .star {
+  padding: 2px;
+}
+.star.gold {
+  color: #ddba70;
+}
+.scheme-list {
+  overflow: auto;
+  max-height: 130px;
+  flex: none;
+  background: #192126;
+  border-radius: 6px;
+  padding: 4px;
+}
+.scheme-list .ellipsis {
+  display: block;
+  text-align: left;
+}
+.drop-target:after {
+  content: attr(data-drop-label);
+  pointer-events: none;
+  position: absolute;
+  inset: 4px;
+  display: grid;
+  place-items: center;
+  background: #172c30de;
+  border: 2px dashed var(--mint);
+  color: #c4f5e2;
+  font-size: 16px;
+  z-index: 14;
+  overflow-wrap: anywhere;
+}

@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { vAutoSelect } from "./autofocus";
 import ContextMenu from "./ContextMenu.vue";
 import { computed, ref, nextTick } from "vue";
 import Transfer from "./Transfer.vue";
 import { folders, checkFolder, inside } from "./groups";
 import {
+  Star,
+  Bookmark,
   Folder,
   FolderPlus,
   FolderInput,
@@ -43,6 +46,8 @@ import {
   unique,
   validate,
   type Group,
+  type Scheme,
+  type DraftStep,
   type Job,
   type Status,
 } from "./groups";
@@ -59,6 +64,7 @@ const props = defineProps<{
   active?: number;
 }>();
 const emit = defineEmits<{
+  drag: [names: string[]];
   launch: [job: Job, target: number, queue: boolean];
 }>();
 const groups = ref<Group[]>([]),
@@ -69,12 +75,17 @@ const groups = ref<Group[]>([]),
 const busy = ref(false),
   loaded = ref(false);
 let revision = "";
+const starred = ref(false),
+  schemes = ref<Scheme[]>([]),
+  shelf = ref(false);
 const filtered = computed(() =>
-  groups.value.filter((g) =>
-    [g.name, g.folder || "", g.cwd, ...g.commands]
-      .join(" ")
-      .toLowerCase()
-      .includes(query.value.toLowerCase()),
+  groups.value.filter(
+    (g) =>
+      (!starred.value || g.favorite) &&
+      [g.name, g.folder || "", g.cwd, ...g.commands]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.value.toLowerCase()),
   ),
 );
 const chosen = computed(() =>
@@ -98,6 +109,10 @@ const collapsed = ref(new Set<string>());
 const tree = computed(() =>
   ["", ...dirs.value]
     .filter((path) => {
+      if (starred.value)
+        return (
+          !path || filtered.value.some((g) => inside(g.folder || "", path))
+        );
       if (query.value)
         return (
           !path ||
@@ -199,7 +214,12 @@ function closeTransfer() {
   mode.value = "";
   if (activePage.value === -3) terminal();
 }
-async function applyTransfer(next: Group[], restore: boolean, paths: string[]) {
+async function applyTransfer(
+  next: Group[],
+  restore: boolean,
+  paths: string[],
+  restored: Scheme[],
+) {
   if (
     pages.value.some(
       (p) =>
@@ -215,7 +235,14 @@ async function applyTransfer(next: Group[], restore: boolean, paths: string[]) {
     error.value = "正在编辑即将被替换的命令组，请先保存或关闭该草稿";
     return;
   }
-  if (await save(next, restore, restore ? paths : [...dirs.value, ...paths])) {
+  if (
+    await save(
+      next,
+      restore,
+      restore ? paths : [...dirs.value, ...paths],
+      restored,
+    )
+  ) {
     closeTransfer();
     selected.value = [];
     collapsed.value.clear();
@@ -231,6 +258,9 @@ type Page = {
   preview: boolean;
   dirty: boolean;
   trial: boolean;
+  scheme?: string;
+  separations?: string[][];
+  target?: number;
   bindings?: Job["bindings"];
   parent?: string;
   record?: boolean;
@@ -273,7 +303,7 @@ function review(job: Job) {
     record: job.record,
   });
 }
-defineExpose({ options, activePage, dirty, terminal, review });
+defineExpose({ dropGroups, options, activePage, dirty, terminal, review });
 function activate(id: number) {
   activePage.value = id;
   nextTick(() =>
@@ -314,7 +344,8 @@ async function reload() {
     generation.value++;
     const data = raw
       ? decodeLibrary(raw)
-      : { groups: examples, paths: [], old: true };
+      : { groups: examples, paths: [], old: true, schemes: [] };
+    schemes.value = data.schemes;
     groups.value = data.groups;
     extra.value = [...new Set([...legacyFolders(), ...data.paths])];
     selected.value = [];
@@ -329,16 +360,22 @@ async function reload() {
   }
 }
 void reload();
-async function save(next: Group[], restore = false, paths = dirs.value) {
+async function save(
+  next: Group[],
+  restore = false,
+  paths = dirs.value,
+  plans = schemes.value,
+) {
   if (busy.value || (!loaded.value && !restore)) return;
   try {
     busy.value = true;
     const previous = revision;
     revision = await invoke<string>("save_groups", {
       previous,
-      groups: libraryData(next, paths),
+      groups: libraryData(next, paths, plans),
     });
     const data = decodeLibrary(revision);
+    schemes.value = data.schemes;
     groups.value = data.groups;
     extra.value = data.paths;
     localStorage.removeItem("be.folders");
@@ -406,11 +443,13 @@ function edit(g?: Group, copy = false) {
   if (copy) {
     draft.name = unique(draft.name, groups.value);
     delete draft.id;
+    delete draft.favorite;
   }
   open([draft], false, copy ? undefined : g);
 }
 async function commit(p: Page, g: Group, exit: boolean) {
   const next = groups.value.slice();
+  if (p.source?.favorite !== undefined) g.favorite = p.source.favorite;
   g.id = p.source?.id || crypto.randomUUID();
   const folder = (p.source || p.groups[0]).folder;
   if (folder) g.folder = folder;
@@ -449,13 +488,23 @@ function reorder(g: Group, d: number) {
   [next[i], next[j]] = [next[j], next[i]];
   void save(next);
 }
-function showPreview(items: Group[], trial = false) {
+function showPreview(
+  items: Group[],
+  trial = false,
+  target?: number,
+  scheme?: Scheme,
+) {
   if (items.some((g) => !enabled(g).length)) {
     error.value = "所选组包含全部禁用的命令，请先启用";
     return;
   }
   error.value = "";
   open(items, true, undefined, trial);
+  Object.assign(pages.value.at(-1)!, {
+    target,
+    scheme: scheme?.name,
+    separations: scheme?.steps.map((x) => x.split),
+  });
 }
 function launch(p: Page, job: Job, target: number, queue: boolean) {
   terminal();
@@ -469,6 +518,7 @@ function context(e: MouseEvent, path = "", g?: Group) {
   if (g) {
     actions.push(
       ["预览并运行", () => showPreview([g])],
+      [g.favorite ? "取消收藏" : "收藏命令组", () => favorite(g)],
       ["编辑命令组", () => edit(g)],
       ["复制命令组", () => edit(g, true)],
       ["移动到文件夹", () => folderDialog("移动命令组", path, [g.name])],
@@ -547,6 +597,113 @@ function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
     ["关闭标签", closeTab],
   ]);
 }
+
+async function favorite(g: Group) {
+  const next = groups.value.map((x) =>
+    x === g ? { ...x, favorite: !x.favorite } : x,
+  );
+  if (await save(next)) {
+    for (const p of pages.value)
+      if (p.source?.name === g.name) p.source.favorite = !g.favorite;
+  }
+}
+function dragStart(e: DragEvent, g: Group) {
+  if (!e.dataTransfer || busy.value || !loaded.value) {
+    e.preventDefault();
+    return;
+  }
+  e.dataTransfer.effectAllowed = "copy";
+  e.dataTransfer.setData("application/x-be-groups", "preview");
+  emit(
+    "drag",
+    selected.value.includes(g.name) ? selected.value.slice() : [g.name],
+  );
+}
+function dropGroups(names: string[], target: number) {
+  if (
+    !names.length ||
+    !loaded.value ||
+    busy.value ||
+    !props.targets.some((t) => t.id === target && !t.done)
+  )
+    return;
+  const list = names
+    .map((n) => groups.value.find((g) => g.name === n))
+    .filter((x): x is Group => !!x);
+  if (list.length !== names.length) return;
+  showPreview(list, false, target);
+}
+const saving = ref<{ page: Page; steps: DraftStep[] }>(),
+  planName = ref("");
+function storePlan(page: Page, steps: DraftStep[]) {
+  error.value = "";
+  planName.value = page.scheme || "";
+  saving.value = { page, steps };
+}
+async function commitPlan() {
+  const name = planName.value.trim(),
+    draft = saving.value;
+  if (!name || !draft || busy.value) return;
+  const next = clone(groups.value);
+  const steps: Scheme["steps"] = [];
+  for (const step of draft.steps) {
+    const g = step.group;
+    const match = next.find((x) => (g.id ? x.id === g.id : x.name === g.name));
+    if (
+      !match ||
+      (!g.id && JSON.stringify(g.commands) !== JSON.stringify(match.commands))
+    ) {
+      error.value = "命令组已更改或删除，请重新打开预览";
+      return;
+    }
+    match.id ??= crypto.randomUUID();
+    steps.push({ id: match.id, split: step.split });
+  }
+  const plans = schemes.value.slice();
+  const i = plans.findIndex((s) => s.name === name);
+  if (i >= 0 && !confirm("覆盖已有执行方案「" + name + "」？")) return;
+  plans[i < 0 ? plans.length : i] = { name, steps };
+  if (await save(next, false, dirs.value, plans)) {
+    draft.steps.forEach((step, i) => {
+      step.group.id = steps[i].id;
+    });
+    draft.page.scheme = name;
+    for (const page of pages.value)
+      if (page.source && !page.source.id) {
+        const id = next.find((g) => g.name === page.source!.name)?.id;
+        if (id) page.source.id = id;
+      }
+    saving.value = undefined;
+    notice.value = "已保存方案 · " + name;
+    shelf.value = true;
+  }
+}
+function resolvePlan(s: Scheme) {
+  return s.steps.map((step) => groups.value.find((g) => g.id === step.id));
+}
+function loadPlan(s: Scheme) {
+  const list = resolvePlan(s);
+  if (list.some((g) => !g)) {
+    error.value = "方案引用的命令组已删除，请恢复命令库或重新保存方案";
+    return;
+  }
+  showPreview(list as Group[], false, undefined, s);
+}
+async function removePlan(s: Scheme) {
+  if (confirm("删除执行方案「" + s.name + "」？命令组不受影响。"))
+    await save(
+      groups.value,
+      false,
+      dirs.value,
+      schemes.value.filter((x) => x !== s),
+    );
+}
+function affected(name: string) {
+  const id = groups.value.find((g) => g.name === name)?.id;
+  return schemes.value
+    .filter((s) => s.steps.some((x) => x.id === id))
+    .map((s) => s.name);
+}
 </script>
 
 <template>
@@ -569,6 +726,39 @@ function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
     <button title="新增" :disabled="!loaded || busy" @click="edit()">
       <Plus />
     </button>
+  </div>
+  <div class="row tools quick">
+    <button
+      :class="{ chosen: starred }"
+      :aria-pressed="starred"
+      title="仅看收藏"
+      @click="starred = !starred"
+    >
+      <Star />收藏 {{ groups.filter((g) => g.favorite).length }}
+    </button>
+    <button :class="{ chosen: shelf }" title="执行方案" @click="shelf = !shelf">
+      <Bookmark />方案 {{ schemes.length }}
+    </button>
+  </div>
+  <div v-if="shelf" class="scheme-list">
+    <small v-if="!schemes.length">在批量预览中点「保存方案」</small>
+    <div v-for="s in schemes" :key="s.name" class="row tools">
+      <button
+        class="spacer ellipsis"
+        :class="{ warn: resolvePlan(s).includes(undefined) }"
+        :title="
+          resolvePlan(s)
+            .map((g) => g?.name || '已失效')
+            .join(' → ')
+        "
+        @click="loadPlan(s)"
+      >
+        {{ s.name }} · {{ s.steps.length }} 组{{
+          resolvePlan(s).includes(undefined) ? " · 失效" : ""
+        }}
+      </button>
+      <button title="删除方案" @click="removePlan(s)"><Trash2 /></button>
+    </div>
   </div>
   <label class="search"
     ><Search /><input v-model="query" placeholder="搜索名称、目录或命令"
@@ -642,11 +832,14 @@ function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
           <Trash2 />
         </button>
       </div>
-      <template v-if="query || !collapsed.has(node.path)">
+      <template v-if="query || starred || !collapsed.has(node.path)">
         <div
           v-for="g in node.items"
           :key="g.name"
           class="entry"
+          draggable="true"
+          @dragstart="dragStart($event, g)"
+          @dragend="emit('drag', [])"
           @contextmenu.stop.prevent="context($event, g.folder, g)"
           :class="{ chosen: selected.includes(g.name) }"
         >
@@ -669,6 +862,15 @@ function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
             >
             <button :title="g.name" class="name" @click="edit(g)">
               {{ g.name }}
+            </button>
+            <button
+              class="star"
+              :class="{ gold: g.favorite }"
+              :title="g.favorite ? '取消收藏' : '收藏命令组'"
+              :disabled="busy"
+              @click="favorite(g)"
+            >
+              <Star :fill="g.favorite ? 'currentColor' : 'none'" />
             </button>
             <button title="预览并运行" @click="showPreview([g])">
               <Play />
@@ -784,6 +986,7 @@ function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
       :mode="mode"
       :groups="groups"
       :chosen="chosen"
+      :schemes="schemes"
       :dirs="dirs"
       :busy="busy"
       :error="error"
@@ -810,7 +1013,10 @@ function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
         v-show="activePage === p.id"
         :groups="p.groups"
         :targets="targets"
-        :active="active"
+        :active="p.target ?? active"
+        :scheme="p.scheme"
+        :separations="p.separations"
+        @store="(steps) => storePlan(p, steps)"
         :trial="p.trial"
         :bindings="p.bindings"
         :parent="p.parent"
@@ -841,11 +1047,44 @@ function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
     </template>
   </Teleport>
   <Teleport to="body">
+    <div
+      class="shade"
+      v-if="saving"
+      @keydown.esc="!busy && (saving = undefined)"
+    >
+      <form class="card" @submit.prevent="commitPlan">
+        <h3>保存执行方案</h3>
+        <input
+          v-auto-select
+          v-model="planName"
+          aria-label="方案名称"
+          maxlength="60"
+          placeholder="输入方案名称"
+        />
+        <small
+          >保存
+          {{ saving.steps.length }}
+          组的顺序及参数拆分方式。下次读取最新命令和默认值，不保存输入值或目标终端。</small
+        >
+        <small class="bad">{{ error }}</small>
+        <div class="row actions">
+          <button type="button" :disabled="busy" @click="saving = undefined">
+            取消</button
+          ><button class="primary" :disabled="busy || !planName.trim()">
+            保存
+          </button>
+        </div>
+      </form>
+    </div>
     <div class="shade" v-if="modal">
       <section class="card">
         <h3>{{ modal === "delete" ? "删除命令组" : folderOp }}</h3>
         <p v-if="modal === 'delete'">
-          将从 CLI 和桌面共用的配置中删除「{{ original }}」。
+          将从 CLI 和桌面共用的配置中删除「{{ original }}」。<span
+            class="warn"
+            v-if="affected(original).length"
+            >以下方案将失效：{{ affected(original).join("、") }}</span
+          >
         </p>
         <p v-else-if="folderOp === '删除文件夹'">
           删除「{{ original }}」，其中的命令组和子目录移到上一级，不删除命令。
@@ -858,6 +1097,7 @@ function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
         >
         <label v-else
           >文件夹路径<input
+            v-auto-select.path
             placeholder="开发环境/测试"
             v-model="folderValue"
             @keydown.enter="updateFolder"

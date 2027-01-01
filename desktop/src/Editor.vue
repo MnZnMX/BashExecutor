@@ -157,7 +157,7 @@ const { line, start, end, events } = useDrop(
 );
 
 function rowMenu(e: MouseEvent, i: number) {
-  if ((e.target as HTMLElement).closest("textarea,input")) return;
+  const field = e.target;
   const r = rows.value[i];
   const actions: [string, () => void][] = [
     ["在上方插入", () => add(i - 1)],
@@ -175,6 +175,76 @@ function rowMenu(e: MouseEvent, i: number) {
     actions.push(["下移命令", () => move(rows.value, i, 1)]);
   if (rows.value.length > 1)
     actions.push(["删除命令", () => rows.value.splice(i, 1)]);
+  if (
+    field instanceof HTMLTextAreaElement ||
+    (field instanceof HTMLInputElement && field.type === "text")
+  ) {
+    const start = field.selectionStart ?? 0,
+      end = field.selectionEnd ?? start,
+      original = field.value;
+    const selection = original.slice(start, end);
+    const clipboard = async (action: "复制" | "剪切" | "粘贴") => {
+      try {
+        const text =
+          action === "粘贴" ? await navigator.clipboard.readText() : "";
+        if (action !== "粘贴") await navigator.clipboard.writeText(selection);
+        if (
+          action === "复制" ||
+          !field.isConnected ||
+          field.value !== original ||
+          props.busy
+        )
+          return;
+        field.focus();
+        field.setSelectionRange(start, end);
+        if (field instanceof HTMLTextAreaElement && /[\r\n]/.test(text)) {
+          const data = new DataTransfer();
+          data.setData("text/plain", text);
+          field.dispatchEvent(
+            new ClipboardEvent("paste", {
+              clipboardData: data,
+              cancelable: true,
+              bubbles: true,
+            }),
+          );
+          return;
+        }
+        field.setRangeText(text, start, end, "end");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch {
+        alert("无法访问剪贴板，请使用键盘快捷键");
+      }
+    };
+    actions.unshift(
+      [
+        "撤销",
+        () => {
+          field.focus();
+          document.execCommand("undo");
+        },
+      ],
+      [
+        "重做",
+        () => {
+          field.focus();
+          document.execCommand("redo");
+        },
+      ],
+      ["粘贴", () => clipboard("粘贴")],
+      [
+        "全选文本",
+        () => {
+          field.focus();
+          field.select();
+        },
+      ],
+    );
+    if (selection)
+      actions.unshift(
+        ["剪切", () => clipboard("剪切")],
+        ["复制", () => clipboard("复制")],
+      );
+  }
   menu.value?.show(e, actions);
 }
 </script>

@@ -46,7 +46,7 @@ def validate(groups):
     ids = set()
     names = set()
     for g in groups:
-        if not isinstance(g, dict) or set(g) - {"params","mode","disabled","notes","integers","id","folder"} != {"name", "commands", "cwd", "timeout"}:
+        if not isinstance(g, dict) or set(g) - {"params","mode","disabled","notes","integers","id","folder","favorite"} != {"name", "commands", "cwd", "timeout"}:
             raise ValueError("命令组字段错误，参见 README")
         if not isinstance(g["commands"], list) or not g["commands"]:
             raise ValueError("至少需要一条命令")
@@ -64,6 +64,8 @@ def validate(groups):
         integers = g.get("integers", [])
         if not isinstance(integers,list) or any(k not in parameter_names(g["commands"]) for k in integers):
             raise ValueError("参数类型无效")
+        if "favorite" in g and not isinstance(g["favorite"], bool):
+            raise ValueError("收藏标记无效")
         if "id" in g:
             uid = g["id"]
             if not isinstance(uid,str) or not re.fullmatch("[A-Za-z0-9_-]{1,80}",uid) or uid in ids:

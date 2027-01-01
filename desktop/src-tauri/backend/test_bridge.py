@@ -37,6 +37,12 @@ class Bridge(unittest.TestCase):
                 self.send(kind="ack")
         self.fail("Bash exited before ready")
 
+    def test_prompt_selection_boundary(self):
+        first, _ = self.start()
+        self.send(kind="input", data="echo anchor\r")
+        second, _ = self.prompt()
+        self.assertIn("\x1b]133;B\x07", first+second)
+
     def test_early_resize(self):
         self.start(early=dict(kind="resize", cols=91, rows=29))
         self.send(kind="input", data="stty size\r")

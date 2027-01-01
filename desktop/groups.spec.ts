@@ -773,6 +773,7 @@ test("工作区调整、重命名、复制布局为新会话、关闭需确认",
       await choose(title);
     };
     await action("重命名工作区");
+    expect(document.activeElement).toBe(w.get("[aria-label=新名称]").element);
     await w.get("[aria-label=新名称]").setValue("工作台");
     await w.get(".card").trigger("submit");
     expect(w.get(".tabs button").text()).toContain("工作台");
@@ -852,4 +853,126 @@ test("断开后重新连接仅替换当前窗格，保持分屏比例且不重�
     w.unmount();
     confirm.mockRestore();
   }
+});
+
+test("收藏与过滤跨刷新保留，取消恢复", async () => {
+  const w = await screen();
+  await w.get("[title=收藏命令组]").trigger("click");
+  await flushPromises();
+  expect(parse(raw)[0].favorite).toBe(true);
+  await w.get("[title=刷新文件]").trigger("click");
+  await flushPromises();
+  await w.get("[title=仅看收藏]").trigger("click");
+  expect(w.findAll(".entry")).toHaveLength(1);
+  await w.get("[title=取消收藏]").trigger("click");
+  await flushPromises();
+  expect(w.findAll(".entry")).toHaveLength(0);
+  w.unmount();
+});
+test("编辑行输入框使用程序菜单，保留文本和行操作", async () => {
+  const w = await screen();
+  await w.get("[title=编辑]").trigger("click");
+  await flushPromises();
+  for (const sel of [".note", "textarea"]) {
+    await w.get(sel).trigger("contextmenu");
+    expect(w.get(".context-list").text()).toContain("全选文本");
+    expect(w.get(".context-list").text()).toContain("复制命令");
+    await w.get(".menu-back").trigger("keydown", { key: "Escape" });
+  }
+  w.unmount();
+});
+test("方案保留重复引用、拆分及顺序，不存输入；按 ID 更新，缺失阻止执行", async () => {
+  raw = JSON.stringify(
+    examples
+      .slice(0, 2)
+      .map((g) => ({ ...g, commands: ["echo $BE_PARAM_key"] })),
+  );
+  const w = await screen();
+  for (const b of w.findAll(".entry input").reverse()) await b.setValue(true);
+  await w
+    .findAll("button")
+    .find((b) => b.text().startsWith("预览并执行"))!
+    .trigger("click");
+  await w.get("[title=重复加入]").trigger("click");
+  await w
+    .findAll(".binding button")
+    .find((b) => b.text() === "拆分")!
+    .trigger("click");
+  await w.get(".binding input").setValue("NO_SAVE_VALUE");
+  await w.get("[title=保存方案]").trigger("click");
+  await w.get("[aria-label=方案名称]").setValue("工作流");
+  await w.get(".shade form").trigger("submit");
+  await flushPromises();
+  expect(raw).not.toContain("NO_SAVE_VALUE");
+  const data = JSON.parse(raw);
+  expect(data.schemes[0].steps.map((x: any) => x.id)).toEqual([
+    data.groups[1].id,
+    data.groups[1].id,
+    data.groups[0].id,
+  ]);
+  data.groups[1].name = "改名";
+  raw = JSON.stringify(data);
+  w.unmount();
+  const n = await screen();
+  await n.get("[title=执行方案]").trigger("click");
+  await n.get(".scheme-list .ellipsis").trigger("click");
+  expect(n.findAll(".binding")).toHaveLength(2);
+  expect(n.get("article").text()).toContain("改名");
+  n.unmount();
+  data.groups.pop();
+  raw = JSON.stringify(data);
+  const m = await screen();
+  await m.get("[title=执行方案]").trigger("click");
+  await m.get(".scheme-list .ellipsis").trigger("click");
+  expect(m.find(".preview").exists()).toBe(false);
+  expect(m.text()).toContain("已删除");
+  m.unmount();
+});
+test("拖动多选到非焦点分屏只打开预览", async () => {
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    await w.get("[title=向右分屏]").trigger("click");
+    const list = w.findAll(".entry input");
+    await list[1].setValue(true);
+    await list[0].setValue(true);
+    const dataTransfer = {
+      types: ["application/x-be-groups"],
+      setData: vi.fn(),
+    };
+    await w.get(".entry").trigger("dragstart", { dataTransfer });
+    await w.get(".terminal-stub").trigger("dragover", { dataTransfer });
+    expect(w.get(".terminal-stub").classes()).toContain("drop-target");
+    await w.get(".terminal-stub").trigger("drop", { dataTransfer });
+    await flushPromises();
+    expect(w.get("[aria-label=目标终端]").element.value).toBe("1");
+    expect(w.get("article").text()).toContain(examples[1].name);
+    expect(w.findAll("article")).toHaveLength(2);
+    expect(
+      vi.mocked(invoke).mock.calls.some(([key]) => key === "terminal_event"),
+    ).toBe(false);
+  } finally {
+    w.unmount();
+  }
+});
+
+import { importSchemes } from "./src/transfer";
+test("个人迁移保留收藏，导入副本重映射方案，跳过冲突时不指向错误组", () => {
+  const g = { ...examples[0], favorite: true, id: "original" };
+  const schemes = [{ name: "开发", steps: [{ id: g.id, split: [] }] }];
+  const shared = pack([g], false, true, true, false, [], schemes);
+  expect(JSON.stringify(shared)).not.toContain("favorite");
+  expect(JSON.stringify(shared)).not.toContain("schemes");
+  const data = pack([g], true, true, true, false, [], schemes);
+  expect(data.schemes).toEqual(schemes);
+  expect(data.groups[0].favorite).toBe(true);
+  const local = [{ ...g, commands: ["echo old"] }];
+  const rows = plan(local, [g]);
+  const next = merge(local, rows);
+  const result = importSchemes(schemes, schemes, rows, next);
+  expect(result[1].name).toBe("开发 (2)");
+  expect(result[1].steps[0].id).toBe(next[1].id);
+  expect(next[1].id).not.toBe(g.id);
+  rows[0].action = "skip";
+  expect(importSchemes([], schemes, rows, local)).toEqual([]);
 });

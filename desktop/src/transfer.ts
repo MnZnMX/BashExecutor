@@ -4,6 +4,7 @@ import {
   clone,
   folders,
   checkFolder,
+  type Scheme,
   type Group,
 } from "./groups";
 export type Action = "skip" | "copy" | "replace" | "add";
@@ -91,9 +92,11 @@ export function pack(
   notes: boolean,
   legacy: boolean,
   paths: string[] = [],
+  schemes: Scheme[] = [],
 ) {
   const groups = clone(list);
   for (const g of groups) {
+    if (!personal || legacy) delete g.favorite;
     if (!personal) delete g.params;
     else if (g.params)
       for (const k of Object.keys(g.params))
@@ -128,7 +131,63 @@ export function pack(
       delete g.integers;
     }
   }
+  const ids = new Set(groups.map((g) => g.id));
+  const portable = personal
+    ? schemes.filter((s) => s.steps.every((x) => ids.has(x.id)))
+    : [];
   return legacy
     ? groups
-    : { version: 2, groups, folders: structure ? folders(groups, paths) : [] };
+    : {
+        version: 2,
+        groups,
+        ...(portable.length ? { schemes: portable } : {}),
+        folders: structure ? folders(groups, paths) : [],
+      };
+}
+
+// Map each incoming ID to the actual destination chosen in the conflict dialog.
+export function importSchemes(
+  local: Scheme[],
+  incoming: Scheme[],
+  rows: Row[],
+  next: Group[],
+) {
+  const mapped = new Map<string, string>();
+  for (const r of rows) {
+    if (!r.g.id) continue;
+    const dest =
+      r.action === "skip"
+        ? r.old
+        : next.find(
+            (g) =>
+              g.name === (r.action === "replace" ? r.g.name : r.name.trim()),
+          );
+    if (!dest?.id) continue;
+    if (
+      r.action === "skip" &&
+      (!same(dest, r.g) || !next.some((g) => g.id === dest.id && same(g, dest)))
+    )
+      continue;
+    mapped.set(r.g.id, dest.id);
+  }
+  const all = local.slice();
+  for (const s of incoming) {
+    if (!s.steps.every((x) => mapped.has(x.id))) continue;
+    const steps = s.steps.map((x) => ({ ...x, id: mapped.get(x.id)! }));
+    if (
+      all.some(
+        (x) =>
+          x.name === s.name &&
+          JSON.stringify(x.steps) === JSON.stringify(steps),
+      )
+    )
+      continue;
+    let name = s.name;
+    for (let i = 2; all.some((x) => x.name === name); i++) {
+      const suffix = " (" + i + ")";
+      name = s.name.slice(0, 60 - suffix.length).trimEnd() + suffix;
+    }
+    all.push({ name, steps });
+  }
+  return all;
 }
