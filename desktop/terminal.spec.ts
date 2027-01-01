@@ -11,6 +11,15 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
   invoke: mock.invoke,
 }));
+vi.mock("@xterm/addon-search", () => ({
+  SearchAddon: class {
+    onDidChangeResults() {}
+    findNext() {
+      return false;
+    }
+    clearDecorations() {}
+  },
+}));
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
     fit() {}
@@ -27,6 +36,7 @@ vi.mock("@xterm/xterm", () => ({
     onResize() {}
     onData() {}
     dispose() {}
+    clearSelection() {}
     getSelection() {
       return "demo";
     }
@@ -64,6 +74,11 @@ test("终端右键区分标题和正文，复制选中内容，多行粘贴须�
         .trigger("click");
       await flushPromises();
     };
+    window.dispatchEvent(new CustomEvent("terminal-search", { detail: 5 }));
+    await flushPromises();
+    expect(w.get(".terminal-search input").element.value).toBe("demo");
+    await w.get(".terminal-search input").trigger("keydown", { key: "Escape" });
+    expect(w.find(".terminal-search").exists()).toBe(false);
     await choose("header", "向左分屏");
     expect(w.emitted("split")).toEqual([["x", true]]);
     await choose(".host", "复制选中文本");

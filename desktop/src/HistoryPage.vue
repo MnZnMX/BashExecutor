@@ -20,7 +20,8 @@ import {
   LocateFixed,
   Copy,
 } from "lucide-vue-next";
-import { validate, clone, type Job } from "./groups";
+import { diffLines, describeGroup, latestGroups, subset } from "./history";
+import { validate, clone, type Job, type Group, enabled } from "./groups";
 const menu = ref<InstanceType<typeof ContextMenu>>();
 type Attempt = {
   step: number;
@@ -43,10 +44,19 @@ type Run = {
   message: string;
   job: Job;
   bytes: number | null;
+  archived?: boolean;
 };
-type Detail = Run & { attempts: Attempt[]; output?: string[] };
-const props = defineProps<{ active: boolean }>();
-const emit = defineEmits<{ back: []; review: [job: Job] }>();
+type Detail = Run & {
+  attempts: Attempt[];
+  outputError?: boolean;
+  output?: string[];
+};
+const props = defineProps<{ active: boolean; library: Group[] }>();
+const emit = defineEmits<{
+  back: [];
+  review: [job: Job];
+  latest: [groups: Group[], parent: string];
+}>();
 const runs = ref<Run[]>([]),
   detail = ref<Detail>(),
   folder = ref(""),
@@ -199,15 +209,88 @@ async function refresh(force = false) {
 watch(results, (list) => {
   if (!list.some((r) => r.id === detail.value?.id)) void select(list[0]?.id);
 });
+let changed = false;
+function update() {
+  if (props.active) void refresh(true);
+  else changed = true;
+}
 function reload() {
-  if (props.active) void refresh();
+  if (props.active) {
+    void refresh(changed);
+    changed = false;
+  }
 }
 watch(() => props.active, reload);
 onMounted(() => {
   reload();
   window.addEventListener("history-saved", reload);
+  window.addEventListener("history-updated", update);
 });
-onBeforeUnmount(() => window.removeEventListener("history-saved", reload));
+onBeforeUnmount(() => {
+  window.removeEventListener("history-saved", reload);
+  window.removeEventListener("history-updated", update);
+});
+const compareId = ref(""),
+  changesOnly = ref(true);
+const comparison = computed(() =>
+  runs.value.find((r) => r.id === compareId.value && r.id !== detail.value?.id),
+);
+const latest = computed(() =>
+  detail.value ? latestGroups(detail.value.job, props.library) : [],
+);
+const canUseLatest = computed(
+  () =>
+    latest.value.length > 0 &&
+    latest.value.every((g) => g && enabled(g).length),
+);
+const diff = computed(() => {
+  const a = detail.value!,
+    b = comparison.value;
+  const right = b?.job.groups ?? latest.value;
+  const blocks = Array.from(
+    { length: Math.max(a.job.groups.length, right.length) },
+    (_, i) => {
+      const lines = diffLines(
+        describeGroup(a.job.groups[i], a.job.bindings[i]),
+        describeGroup(right[i], b?.job.bindings[i]),
+      );
+      return {
+        title:
+          "第 " + (i + 1) + " 组" + (!b && !right[i] ? " · 当前库缺失" : ""),
+        lines,
+      };
+    },
+  );
+  if (b) {
+    const info = (r: Run) => [
+      "结果 · " + r.result,
+      "耗时 · " + elapsed(r.ms),
+      "已完成 · " + r.done,
+      "终端 · " + r.distro + " " + r.terminal,
+      "起始目录 · " + r.cwd,
+    ];
+    blocks.unshift({ title: "任务结果", lines: diffLines(info(a), info(b)) });
+  }
+  return blocks
+    .map((x) => ({
+      ...x,
+      lines: x.lines.filter((r) => !changesOnly.value || r.left !== r.right),
+    }))
+    .filter((x) => x.lines.length);
+});
+const retryable = computed(
+  () =>
+    detail.value &&
+    ["失败", "超时"].includes(detail.value.result) &&
+    failed.value >= 0 &&
+    detail.value.done < steps.value.length,
+);
+function retry(only: boolean) {
+  if (!retryable.value) return;
+  const d = detail.value!,
+    s = steps.value[failed.value];
+  emit("review", subset(d.job, s.i, s.j, only, d.id));
+}
 function replay(part = false) {
   const d = detail.value!;
   const job = clone(d.job);
@@ -217,6 +300,20 @@ function replay(part = false) {
     job.bindings = job.bindings.slice(i);
   }
   emit("review", { ...job, parent: d.id });
+}
+async function archive() {
+  const d = detail.value!;
+  busy.value = true;
+  try {
+    await invoke("history_archive", { id: d.id, pack: !d.archived });
+    await refresh(true);
+    if (detail.value?.id === d.id) tab.value = "日志文件";
+    notice.value = d.archived ? "已解压日志" : "已压缩归档，仍可查看和导出";
+  } catch (e) {
+    notice.value = String(e);
+  } finally {
+    busy.value = false;
+  }
 }
 async function remove(whole: boolean) {
   const d = detail.value!;
@@ -241,6 +338,10 @@ async function remove(whole: boolean) {
 }
 function exportLog() {
   const d = detail.value!;
+  if (!d.output) {
+    notice.value = "无可导出的日志";
+    return;
+  }
   const text = attempts.value
     .map((a) =>
       [
@@ -388,8 +489,10 @@ function stepMenu(e: MouseEvent, i: number) {
             }}</small>
           </div>
           <small
-            >{{ time(r.start) }}<br />终端 {{ r.terminal }} ·
-            {{ elapsed(r.ms) }}</small
+            >{{ time(r.start) }}<br />终端 {{ r.terminal }} · {{ elapsed(r.ms)
+            }}{{
+              r.archived ? " · 已归档" : r.bytes === null ? " · 已清理" : ""
+            }}</small
           >
         </button>
       </div>
@@ -419,6 +522,9 @@ function stepMenu(e: MouseEvent, i: number) {
         <button class="outline" :disabled="!detail.output" @click="exportLog">
           <Download />导出日志
         </button>
+        <button v-if="retryable" class="outline" @click="retry(false)">
+          从失败命令重跑
+        </button>
         <button class="primary" @click="replay()"><RotateCcw />重新执行</button>
       </div>
       <div ref="trail" class="trail">
@@ -434,7 +540,7 @@ function stepMenu(e: MouseEvent, i: number) {
           {{ i > failed && failed >= 0 ? "未执行" : "" }}
         </button>
       </div>
-      <div class="compare">
+      <div class="compare" v-if="tab !== '差异对比'">
         <div>
           <div class="row">
             <b>原始命令</b
@@ -461,7 +567,7 @@ function stepMenu(e: MouseEvent, i: number) {
       </div>
       <div class="row hist-controls">
         <button
-          v-for="label in ['运行日志', '执行详情', '日志文件']"
+          v-for="label in ['运行日志', '执行详情', '差异对比', '日志文件']"
           :class="{ chosen: tab === label }"
           @click="tab = label"
         >
@@ -476,7 +582,9 @@ function stepMenu(e: MouseEvent, i: number) {
       </div>
       <div class="log-view" :key="detail.id + ':' + step + tab">
         <template v-if="tab === '运行日志'">
-          <small v-if="!detail.output">日志已清理，快照仍可查看。</small>
+          <small v-if="detail.outputError" class="bad"
+            >输出损坏或无法读取，历史快照仍可查看。</small
+          ><small v-else-if="!detail.output">日志已清理，快照仍可查看。</small>
           <small v-else-if="!log.length">{{
             find
               ? "无匹配输出"
@@ -515,6 +623,10 @@ function stepMenu(e: MouseEvent, i: number) {
           <small v-if="detail.job.parent"
             >重跑来源 · {{ detail.job.parent }}</small
           >
+          <div v-if="retryable" class="row">
+            <button class="outline" @click="retry(true)">仅重跑失败命令</button
+            ><small class="warn">将跳过此前命令，请先确认初始化环境。</small>
+          </div>
           <button @click="replay(true)" class="outline">
             从所选组开始重新预览
           </button>
@@ -523,9 +635,74 @@ function stepMenu(e: MouseEvent, i: number) {
             {{ elapsed(a.ms) }} · {{ a.path }}
           </button></template
         >
+        <template v-else-if="tab === '差异对比'">
+          <div class="row diff-actions">
+            <b>对比目标</b
+            ><select
+              class="spacer"
+              aria-label="对比目标"
+              :value="comparison?.id || ''"
+              @change="compareId = ($event.target as HTMLSelectElement).value"
+            >
+              <option value="">当前命令库 · 启用项与默认值</option>
+              <option
+                v-for="r in runs.filter((x) => x.id !== detail?.id)"
+                :key="r.id"
+                :value="r.id"
+              >
+                {{ time(r.start) }} · {{ title(r) }} · {{ r.result }}
+              </option>
+            </select>
+            <label
+              ><input type="checkbox" v-model="changesOnly" />仅看差异</label
+            >
+            <button
+              v-if="!comparison"
+              class="outline"
+              :disabled="!canUseLatest"
+              @click="emit('latest', latest as Group[], detail.id)"
+            >
+              按当前配置预览
+            </button>
+          </div>
+          <small v-if="!comparison && !canUseLatest" class="warn"
+            >当前库缺失组或存在全部禁用的组，无法整批重跑。</small
+          >
+          <div class="diff-row">
+            <b>所选历史 · {{ time(detail.start) }}</b
+            ><b>{{
+              comparison
+                ? time(comparison.start)
+                : "当前命令库（旧组无 ID 时按名称匹配）"
+            }}</b>
+          </div>
+          <p v-if="!diff.length">未发现差异。</p>
+          <section v-for="block in diff" class="diff-block">
+            <b>{{ block.title }}</b>
+            <div
+              v-for="r in block.lines"
+              class="diff-row"
+              :class="{ changed: r.left !== r.right }"
+            >
+              <code>{{ r.left ?? "—" }}</code><code>{{ r.right ?? "—" }}</code>
+            </div>
+          </section>
+        </template>
         <template v-else
           ><p>{{ folder }}\{{ detail.id }}.json</p>
-          <p>输出 · {{ size(detail.bytes) }} · {{ detail.id }}.out</p>
+          <p>
+            输出 · {{ size(detail.bytes) }} · {{ detail.id }}.out{{
+              detail.archived ? ".gz · 已归档" : ""
+            }}
+          </p>
+          <button
+            class="outline"
+            :disabled="busy || !detail.output"
+            @click="archive"
+          >
+            {{ detail.archived ? "解压归档" : "压缩归档" }}
+          </button>
+          <small>自动压缩和容量清理可在「软件设置 → 历史与日志」中配置。</small>
           <p class="warn">导出文件含明文命令及输出。分享前请检查敏感内容。</p>
           <div class="row">
             <button

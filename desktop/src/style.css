@@ -1424,3 +1424,62 @@ aside > h2 {
 .path-field button {
   flex: none;
 }
+
+.batch-actions .primary {
+  justify-content: center;
+  padding: 9px;
+}
+.terminal-search {
+  position: absolute;
+  z-index: 8;
+  top: 41px;
+  right: 6px;
+  max-width: calc(100% - 12px);
+  flex-wrap: wrap;
+  background: #26313a;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px;
+  gap: 3px;
+  box-shadow: 0 4px 12px #0004;
+}
+.terminal-search input {
+  width: 155px;
+  min-width: 60px;
+  flex: 1;
+}
+.terminal-search button {
+  padding: 5px;
+}
+
+.hist-controls,
+.diff-actions {
+  flex-wrap: wrap;
+}
+.diff-actions select {
+  min-width: 120px;
+  max-width: 100%;
+}
+.diff-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 5px 0;
+}
+.diff-row code {
+  padding: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #171d22;
+}
+.diff-row.changed code:first-child {
+  background: #402e34;
+  color: #f4b3ac;
+}
+.diff-row.changed code:last-child {
+  background: #203e38;
+  color: #a6dfc5;
+}
+.diff-block {
+  margin-top: 12px;
+}

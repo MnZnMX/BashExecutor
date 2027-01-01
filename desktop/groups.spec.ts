@@ -1151,3 +1151,142 @@ test("同名枚举取交集，类型冲突要求拆分", async () => {
   expect(mixed.text()).toContain("类型冲突");
   mixed.unmount();
 });
+
+import { diffLines, subset, latestGroups } from "./src/history";
+test("清空选择同时取消筛选隐藏组，不影响已开的预览", async () => {
+  const w = await screen();
+  const list = w.findAll(".entry input");
+  await list[0].setValue(true);
+  await list[1].setValue(true);
+  await w
+    .findAll("button")
+    .find((b) => b.text().startsWith("预览并执行"))!
+    .trigger("click");
+  await w.get(".search input").setValue("不存在的项目");
+  await w.get("[title=取消全部选择]").trigger("click");
+  await w.get(".search input").setValue("");
+  expect(w.findAll(".entry input").every((b) => !b.element.checked)).toBe(true);
+  expect(w.findAll(".preview article")).toHaveLength(2);
+  w.unmount();
+});
+test("差异对齐插入项，重跑裁剪绑定和校验，快照不变", () => {
+  expect(diffLines(["a", "b"], ["a", "x", "b"])).toEqual([
+    { left: "a", right: "a" },
+    { right: "x" },
+    { left: "b", right: "b" },
+  ]);
+  const g = {
+    ...examples[0],
+    id: "test",
+    commands: ["echo $BE_PARAM_v", "false", "echo $BE_PARAM_p"],
+    params: { v: "1", p: "ok" },
+    integers: ["v"],
+    controls: { p: { kind: "text" } },
+  };
+  const job = {
+    groups: [examples[1], g, examples[2]],
+    bindings: [{}, { v: "5", p: "hi" }, {}],
+  };
+  const next = subset(job, 1, 1, false, "55");
+  expect(next.groups[0].commands).toEqual(["false", "echo $BE_PARAM_p"]);
+  expect(next.bindings).toEqual([{ p: "hi" }, {}]);
+  expect(next.groups[0].integers).toEqual([]);
+  expect(next.parent).toBe("55");
+  expect(parse(JSON.stringify(next.groups))).toHaveLength(2);
+  const single = subset(job, 1, 1, true, "55");
+  expect(single.groups).toHaveLength(1);
+  expect(single.groups[0].commands).toEqual(["false"]);
+  expect(single.bindings).toEqual([{}]);
+  expect(g.commands).toHaveLength(3);
+  expect(latestGroups(job, [{ ...g, name: "改名" }])[1]?.name).toBe("改名");
+});
+test("历史对比支持当前库和另一批次，从失败开始只打开预览", async () => {
+  const g = {
+    ...examples[0],
+    commands: ["echo before", "false", "echo after"],
+  };
+  const data = {
+    id: "1",
+    job: { groups: [g], bindings: [{}] },
+    start: 123,
+    result: "失败",
+    done: 1,
+    ms: 30,
+    attempts: [{ step: 1, code: 1, result: "失败", number: 1, ms: 20 }],
+    output: ["failed"],
+  };
+  const other = {
+    ...data,
+    id: "2",
+    result: "成功",
+    done: 3,
+    job: { groups: [{ ...g, commands: ["echo replaced"] }], bindings: [{}] },
+  };
+  vi.mocked(invoke).mockImplementation(async (name) =>
+    name === "read_groups"
+      ? raw
+      : name === "history_list"
+        ? { records: [data, other], skipped: 0 }
+        : data,
+  );
+  const w = mount(App, { attachTo: document.body });
+  try {
+    const click = async (text: string) => {
+      await w
+        .findAll("button")
+        .find((b) => b.text() === text)!
+        .trigger("click");
+      await flushPromises();
+    };
+    await flushPromises();
+    await click("执行历史与日志");
+    await click("差异对比");
+    expect(w.get(".log-view").text()).toContain("当前命令库");
+    await w.get("[aria-label=对比目标]").setValue("2");
+    expect(w.get(".log-view").text()).toContain("echo replaced");
+    await click("从失败命令重跑");
+    expect(w.get(".preview").text()).toContain("echo after");
+    expect(w.get(".preview").text()).not.toContain("echo before");
+    expect(
+      vi.mocked(invoke).mock.calls.some(([name]) => name === "terminal_event"),
+    ).toBe(false);
+  } finally {
+    w.unmount();
+  }
+});
+test("日志自动处理默认关闭，设置变化使预览失效", async () => {
+  expect(defaults.autoArchive || defaults.autoCleanLogs).toBe(false);
+  const w = mount(Preferences, { global: { stubs: { teleport: true } } });
+  await w
+    .findAll("button")
+    .find((b) => b.text() === "历史与日志")!
+    .trigger("click");
+  await w.get("[aria-label=自动压缩归档]").setValue(true);
+  vi.mocked(invoke).mockResolvedValueOnce([
+    { id: "123", action: "归档", start: 123, bytes: 88 },
+  ]);
+  await w.get(".cleanup .outline").trigger("click");
+  await flushPromises();
+  expect(w.get(".cleanup").text()).toContain("归档 1 份");
+  await w.get("[aria-label=归档前保留天数]").setValue(9);
+  expect(w.find(".cleanup .bad").exists()).toBe(false);
+  w.unmount();
+});
+
+test("升级时已自定义的搜索组合优先，其他设置不丢失", () => {
+  const key = "bashexecutor.settings.v1",
+    previous = localStorage.getItem(key);
+  try {
+    localStorage.setItem(
+      key,
+      JSON.stringify({ newSpace: "Ctrl+Shift+G", font: 18 }),
+    );
+    const p = read();
+    expect(p.newSpace).toBe("Ctrl+Shift+G");
+    expect(p.searchTerminal).toBe("");
+    expect(p.font).toBe(18);
+  } finally {
+    if (previous === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, previous);
+  }
+});

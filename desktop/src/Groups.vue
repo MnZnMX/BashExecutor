@@ -299,6 +299,11 @@ let counter = 0;
 function terminal() {
   activePage.value = 0;
 }
+function latest(list: Group[], parent: string) {
+  if (!list.length || list.some((g) => !enabled(g).length)) return;
+  open(list, true);
+  pages.value.at(-1)!.parent = parent;
+}
 function review(job: Job) {
   open(job.groups, true);
   Object.assign(pages.value.at(-1)!, {
@@ -983,13 +988,18 @@ function affected(name: string) {
     </button>
     <button @click="transfer('备份恢复')"><ArchiveRestore />恢复</button>
   </div>
-  <button
-    class="primary"
-    :disabled="!chosen.length"
-    @click="showPreview(chosen)"
-  >
-    <Play />预览并执行 {{ chosen.length || "" }}
-  </button>
+  <div class="row tools batch-actions">
+    <button
+      class="primary spacer"
+      :disabled="!chosen.length"
+      @click="showPreview(chosen)"
+    >
+      <Play />预览并执行 {{ chosen.length || "" }}
+    </button>
+    <button v-if="chosen.length" title="取消全部选择" @click="selected = []">
+      <X />清空
+    </button>
+  </div>
   <button @click="history"><History /> 执行历史与日志</button>
   <Teleport defer to="#edit-tabs">
     <div
@@ -1072,6 +1082,8 @@ function affected(name: string) {
       v-if="historyOpen"
       v-show="activePage === -1"
       :active="activePage === -1"
+      :library="groups"
+      @latest="latest"
       @review="review"
       @back="terminal"
     />

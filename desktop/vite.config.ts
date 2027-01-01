@@ -5,7 +5,9 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: { terminal: ["@xterm/xterm", "@xterm/addon-fit"] },
+        manualChunks: {
+          terminal: ["@xterm/xterm", "@xterm/addon-fit", "@xterm/addon-search"],
+        },
       },
     },
   },

@@ -86,7 +86,9 @@ const privateJob = computed(
     ),
 );
 const target = ref(
-  !props.bindings && props.targets.some((t) => t.id === props.active && !t.done)
+  !props.parent &&
+    !props.bindings &&
+    props.targets.some((t) => t.id === props.active && !t.done)
     ? props.active!
     : 0,
 );
@@ -357,9 +359,12 @@ function instanceMenu(e: MouseEvent, i: number) {
         展开参数
       </button>
     </div>
+    <small v-if="parent && !bindings" class="warn"
+      >按当前命令库重跑 · 使用最新启用项和默认值，请检查参数和目标终端。</small
+    >
     <small v-if="bindings" class="warn"
       >{{ parent ? "来自历史快照" : "已从原队列移出" }} ·
-      请重新核对参数和起始目录，新终端不继承原环境。</small
+      请核对参数和目录。跳过的初始化步骤不会补跑，新终端不继承原环境。</small
     >
     <div class="row target">
       目标终端<select v-model="target" aria-label="目标终端">

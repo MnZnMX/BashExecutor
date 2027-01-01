@@ -14,6 +14,11 @@ export const defaults = {
   timeout: 60,
   expanded: false,
   record: true,
+  autoArchive: false,
+  autoCleanLogs: false,
+  archiveDays: 7,
+  logDays: 90,
+  logMiB: 512,
   settings: true,
   bottom: true,
 };
@@ -28,6 +33,9 @@ export function valid(p: Prefs) {
     /^(~$|~?\/)/.test(p.cwd) &&
     !/[\p{C}]/u.test(p.cwd) &&
     !keyProblem(p) &&
+    range(p.archiveDays, 1, 3650) &&
+    range(p.logDays, 1, 3650) &&
+    range(p.logMiB, 1, 102400) &&
     range(p.keepCount, 1, 1000) &&
     range(p.keepDays, 1, 3650) &&
     range(p.font, 10, 30) &&
@@ -44,6 +52,12 @@ export function read() {
       auto: localStorage.getItem("auto") !== "false",
       ...data,
     };
+    // An existing custom key takes priority over the new search default.
+    if (
+      data.searchTerminal === undefined &&
+      Object.values(data).includes(defaults.searchTerminal)
+    )
+      value.searchTerminal = "";
     if (valid(value)) return value;
   } catch {}
   return { ...defaults };
@@ -51,7 +65,7 @@ export function read() {
 export const prefs = reactive<Prefs>(read());
 export function apply(p: Prefs) {
   if (keyProblem(p)) throw Error(keyProblem(p));
-  if (!valid(p)) throw Error("请检查目录、字号、回滚、超时和备份范围");
+  if (!valid(p)) throw Error("请检查目录、字号、回滚、超时、日志和备份范围");
   localStorage.setItem(key, JSON.stringify(p));
   Object.assign(prefs, p);
 }

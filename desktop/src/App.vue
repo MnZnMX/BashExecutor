@@ -382,14 +382,20 @@ function keydown(e: KeyboardEvent) {
   const action = actions.find((k) => prefs[k] === combo);
   if (!action) return;
   if (
-    ["splitRight", "splitDown", "maximizePane"].includes(action) &&
+    ["splitRight", "splitDown", "maximizePane", "searchTerminal"].includes(
+      action,
+    ) &&
     (editing.value || !space.value)
   )
     return;
   e.preventDefault();
   e.stopPropagation();
   if (e.repeat) return;
-  if (action === "newSpace") add();
+  if (action === "searchTerminal")
+    window.dispatchEvent(
+      new CustomEvent("terminal-search", { detail: focused.value?.id }),
+    );
+  else if (action === "newSpace") add();
   else if (action === "splitRight") add("x");
   else if (action === "splitDown") add("y");
   else if (action === "maximizePane" && space.value)
@@ -425,7 +431,7 @@ if (prefs.auto) add();
     </form>
   </div>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α11</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α12</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
     <div

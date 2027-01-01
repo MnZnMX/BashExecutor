@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { policy, manageLogs, type Candidate } from "./logPolicy";
 import { invoke } from "@tauri-apps/api/core";
 import {
   actions,
@@ -49,7 +50,12 @@ const fields: {
     key,
     tab: 6,
     name: shortcuts[key][0],
-    help: ["splitRight", "splitDown", "maximizePane"].includes(key)
+    help: [
+      "splitRight",
+      "splitDown",
+      "maximizePane",
+      "searchTerminal",
+    ].includes(key)
       ? "终端工作区"
       : "全局",
   })),
@@ -121,6 +127,42 @@ const fields: {
     help: "新批次预览中仍可单独切换。命令、参数、输出以明文保存到 logs/desktop，已确认的队列不受影响。",
   },
   {
+    key: "autoArchive",
+    tab: 4,
+    name: "自动压缩归档",
+    help: "保存新历史后，按批次开始时间压缩旧输出，历史页可直接读取。",
+  },
+  {
+    key: "archiveDays",
+    tab: 4,
+    name: "归档前保留天数",
+    help: "1–3650 天。压缩不会加密日志。",
+    min: 1,
+    max: 3650,
+  },
+  {
+    key: "autoCleanLogs",
+    tab: 4,
+    name: "自动清理日志输出",
+    help: "超过天数或总容量时清理旧输出，包括压缩包，保留最新一份输出和所有历史快照。",
+  },
+  {
+    key: "logDays",
+    tab: 4,
+    name: "输出保留天数",
+    help: "1–3650 天。清理优先于归档。",
+    min: 1,
+    max: 3650,
+  },
+  {
+    key: "logMiB",
+    tab: 4,
+    name: "输出容量上限（MiB）",
+    help: "1–102400 MiB，按磁盘文件大小统计，不含 CLI 日志。",
+    min: 1,
+    max: 102400,
+  },
+  {
     key: "cleanup",
     tab: 5,
     name: "自动清理旧备份",
@@ -187,6 +229,41 @@ function save() {
     note.value = "设置已应用";
   } catch (e) {
     note.value = String(e);
+  }
+}
+const logList = ref<Candidate[]>(),
+  logBusy = ref(false);
+watch(
+  () => policy(draft),
+  () => (logList.value = undefined),
+);
+async function logs(execute = false) {
+  const expected = logList.value,
+    snapshot = JSON.stringify(policy(draft));
+  if (
+    execute &&
+    (!expected?.length ||
+      !confirm(
+        "按预览归档或清理 " +
+          expected.length +
+          " 份输出？清理不可撤销，历史快照仍保留。",
+      ))
+  )
+    return;
+  logBusy.value = true;
+  try {
+    const rows = await manageLogs(draft, execute, execute ? expected : null);
+    if (snapshot === JSON.stringify(policy(draft)))
+      logList.value = execute ? undefined : rows;
+    note.value = execute
+      ? "已处理 " + rows.length + " 份输出"
+      : "预览按当前表单计算，尚未修改日志";
+    if (execute) window.dispatchEvent(new Event("history-updated"));
+  } catch (e) {
+    note.value = String(e);
+    logList.value = undefined;
+  } finally {
+    logBusy.value = false;
   }
 }
 const candidates = ref<string[]>(),
@@ -290,6 +367,40 @@ async function cleanup(execute = false) {
         />
         <input v-else v-model="draft.cwd" :aria-label="f.name" />
       </label>
+      <div v-if="visible.some((f) => f.tab === 4)" class="cleanup">
+        <p>
+          勾选上方策略后可先预览，立即执行只处理本次列表。应用更改后，新历史保存时自动执行。
+        </p>
+        <button
+          class="outline"
+          :disabled="logBusy || (!draft.autoArchive && !draft.autoCleanLogs)"
+          @click="logs()"
+        >
+          预览日志处理范围
+        </button>
+        <template v-if="logList"
+          ><p>
+            归档 {{ logList.filter((x) => x.action === "归档").length }} 份 ·
+            清理 {{ logList.filter((x) => x.action === "清理").length }} 份
+          </p>
+          <button
+            class="bad"
+            v-if="logList.length"
+            :disabled="logBusy"
+            @click="logs(true)"
+          >
+            立即处理这些输出
+          </button>
+          <div v-for="row in logList" :key="row.id">
+            <small
+              >{{ row.action }} ·
+              {{ new Date(row.start).toLocaleString("zh-CN") }} ·
+              {{ row.id }}.out{{ row.packed ? ".gz" : "" }} ·
+              {{ row.bytes }} B</small
+            >
+          </div>
+        </template>
+      </div>
       <div v-if="visible.some((f) => f.tab === 5)" class="cleanup">
         <button class="outline" :disabled="working" @click="cleanup(false)">
           预览清理范围

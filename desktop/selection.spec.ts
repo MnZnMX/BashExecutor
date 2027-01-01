@@ -19,3 +19,35 @@ test("真实 xterm 提示符边界、中文、自动折行与行中光标", asyn
     term.dispose();
   }
 });
+
+test("真实 xterm 搜索组件匹配中文与大小写并标注结果", async () => {
+  vi.stubGlobal("self", globalThis);
+  vi.stubGlobal("window", globalThis);
+  const term = new Terminal({ cols: 18, rows: 6, allowProposedApi: true });
+  try {
+    const { SearchAddon } = await import("@xterm/addon-search");
+    const finder = new SearchAddon();
+    term.loadAddon(finder);
+    vi.spyOn(term, "select").mockImplementation(() => {});
+    const result = vi.fn();
+    finder.onDidChangeResults(result);
+    await new Promise<void>((done) =>
+      term.write("hello 中文\r\nHello 中文", done),
+    );
+    const opts = {
+      decorations: {
+        matchOverviewRuler: "#334455",
+        activeMatchColorOverviewRuler: "#557799",
+      },
+    };
+    expect(finder.findNext("中文", opts)).toBe(true);
+    expect(result.mock.calls.at(-1)![0].resultCount).toBe(2);
+    expect(finder.findPrevious("hello", { ...opts, caseSensitive: true })).toBe(
+      true,
+    );
+    expect(result.mock.calls.at(-1)![0].resultCount).toBe(1);
+  } finally {
+    term.dispose();
+    vi.unstubAllGlobals();
+  }
+});

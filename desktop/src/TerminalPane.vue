@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ContextMenu from "./ContextMenu.vue";
+import { manageLogs } from "./logPolicy";
 import { prefs } from "./preferences";
 import {
   startPath,
@@ -13,7 +14,16 @@ import { onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { X, Maximize, Minimize } from "lucide-vue-next";
+import { SearchAddon } from "@xterm/addon-search";
+import { nextTick } from "vue";
+import {
+  Search,
+  ChevronUp,
+  ChevronDown,
+  X,
+  Maximize,
+  Minimize,
+} from "lucide-vue-next";
 const menu = ref<InstanceType<typeof ContextMenu>>();
 
 const props = defineProps<{
@@ -37,6 +47,7 @@ const emit = defineEmits<{
 }>();
 const host = ref<HTMLDivElement>();
 const term = new Terminal({
+  allowProposedApi: true, // Required for SearchAddon match decorations in xterm 5.5.
   cursorBlink: true,
   scrollback: prefs.scroll,
   fontSize: 15,
@@ -56,6 +67,57 @@ const term = new Terminal({
 import { commandSelection } from "./commandSelection";
 const selectInput = commandSelection(term);
 const fit = new FitAddon();
+const finder = new SearchAddon({ highlightLimit: 1000 });
+const searching = ref(false),
+  searchBox = ref<HTMLInputElement>(),
+  needle = ref(""),
+  exact = ref(false),
+  matches = ref("");
+function find(previous = false, incremental = false) {
+  if (!needle.value) {
+    finder.clearDecorations();
+    term.clearSelection();
+    matches.value = "";
+    return;
+  }
+  const config = {
+    incremental,
+    caseSensitive: exact.value,
+    decorations: {
+      matchBackground: "#66532a",
+      matchOverviewRuler: "#ccad65",
+      activeMatchBackground: "#36736a",
+      activeMatchColorOverviewRuler: "#8de8d1",
+    },
+  };
+  if (
+    !(previous
+      ? finder.findPrevious(needle.value, config)
+      : finder.findNext(needle.value, config))
+  )
+    matches.value = "无匹配";
+}
+function openSearch() {
+  searching.value = true;
+  const selection = term.getSelection();
+  if (selection && selection.length <= 256 && !/[\r\n]/.test(selection))
+    needle.value = selection;
+  nextTick(() => {
+    searchBox.value?.focus();
+    searchBox.value?.select();
+    find(false, true);
+  });
+}
+function closeSearch() {
+  searching.value = false;
+  finder.clearDecorations();
+  term.clearSelection();
+  term.focus();
+}
+function shortcut(e: Event) {
+  if ((e as CustomEvent).detail === props.id) openSearch();
+}
+
 const soft = { ...term.options.theme };
 watch(
   () => [prefs.contrast, prefs.font, prefs.blink],
@@ -142,7 +204,20 @@ channel.onmessage = ({ kind, value }) => {
     question.value = value;
     answer.value = "";
   }
-  if (kind === "saved") window.dispatchEvent(new Event("history-saved"));
+  if (kind === "saved") {
+    window.dispatchEvent(new Event("history-saved"));
+    if (prefs.autoArchive || prefs.autoCleanLogs)
+      void manageLogs(prefs, true)
+        .then((rows) => {
+          if (rows.length) window.dispatchEvent(new Event("history-updated"));
+        })
+        .catch((e) => {
+          if (!disposed) {
+            failed.value = true;
+            message.value = "日志维护失败：" + String(e);
+          }
+        });
+  }
   if (kind === "archive_error") term.writeln("\r\n历史保存失败：" + value);
   if (kind === "result") {
     message.value = value.message;
@@ -164,13 +239,27 @@ watch(
   (active) => {
     if (active)
       requestAnimationFrame(() => {
-        if (!disposed && !document.querySelector(".menu-back,.shade"))
+        if (
+          !disposed &&
+          !searching.value &&
+          !document.querySelector(".menu-back,.shade")
+        )
           term.focus();
       });
   },
 );
 onMounted(async () => {
   term.loadAddon(fit);
+  term.loadAddon(finder);
+  finder.onDidChangeResults(({ resultIndex, resultCount }) => {
+    matches.value =
+      resultCount < 0 || (resultCount >= 1000 && resultIndex < 0)
+        ? "1000+"
+        : resultCount
+          ? (resultIndex < 0 ? "–" : resultIndex + 1) + " / " + resultCount
+          : "无匹配";
+  });
+  window.addEventListener("terminal-search", shortcut);
   term.open(host.value!);
   fit.fit();
   observe.observe(host.value!);
@@ -199,6 +288,7 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   disposed = true;
+  window.removeEventListener("terminal-search", shortcut);
   observe.disconnect();
   if (live) void send({ kind: "close" });
   term.dispose();
@@ -240,6 +330,7 @@ function paneMenu(e: MouseEvent, body: boolean) {
   if (status.value.phase === "closed")
     actions.push(["重新连接", () => emit("reconnect")]);
   if (body) {
+    actions.push(["搜索终端内容", openSearch]);
     actions.push([
       "全选当前命令",
       () => {
@@ -299,11 +390,45 @@ function paneMenu(e: MouseEvent, body: boolean) {
       <button v-if="status.phase === 'closed'" @click="emit('reconnect')">
         重新连接
       </button>
+      <button
+        :title="'搜索终端内容 ' + prefs.searchTerminal"
+        @click="openSearch"
+      >
+        <Search />
+      </button>
       <button title="最大化或还原" @click="emit('maximize')">
         <component :is="zoom ? Minimize : Maximize" />
       </button>
       <button title="关闭终端" @click="emit('close')"><X /></button>
     </header>
+    <div
+      class="terminal-search row"
+      v-if="searching"
+      @keydown.esc.stop.prevent="closeSearch"
+    >
+      <input
+        ref="searchBox"
+        v-model="needle"
+        aria-label="搜索终端内容"
+        placeholder="搜索此终端"
+        @input="find(false, true)"
+        @keydown.enter="!$event.isComposing && find($event.shiftKey)"
+      />
+      <small>{{ matches }}</small>
+      <button
+        title="区分大小写"
+        :class="{ chosen: exact }"
+        @click="
+          exact = !exact;
+          find(false, true);
+        "
+      >
+        Aa
+      </button>
+      <button title="上一处" @click="find(true)"><ChevronUp /></button>
+      <button title="下一处" @click="find()"><ChevronDown /></button>
+      <button title="关闭搜索" @click="closeSearch"><X /></button>
+    </div>
     <div v-if="status.task || status.waiting || message" class="activity">
       <span v-if="status.task" :title="status.progress"
         >第 {{ status.task.index + 1 }}/{{ status.task.groups.length }} 组 ·

@@ -163,6 +163,8 @@ fn main() {
             history::history_list,
             history::history_detail,
             history::history_remove,
+            history::history_archive,
+            history::history_policy,
             groups::save_groups
         ])
         .on_window_event(|window, event| {

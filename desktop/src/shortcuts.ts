@@ -3,6 +3,7 @@ export const shortcuts = {
   splitRight: ["向右分屏", "Ctrl+Shift+R"],
   splitDown: ["向下分屏", "Ctrl+Shift+D"],
   maximizePane: ["最大化或还原终端", "Ctrl+Shift+M"],
+  searchTerminal: ["搜索终端内容", "Ctrl+Shift+G"],
   findGroup: ["搜索命令组", "Ctrl+Shift+F"],
   previewGroups: ["预览所选命令组", "Ctrl+Shift+P"],
   showPlans: ["打开方案列表", "Ctrl+Shift+B"],
