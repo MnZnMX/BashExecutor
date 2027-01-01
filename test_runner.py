@@ -25,6 +25,16 @@ class Tests(unittest.TestCase):
         with patch("builtins.input", side_effect=answers):
             return runner.execute(dict(self.g, commands=cmds))
 
+    def test_desktop_fields(self):
+        g = dict(self.g, mode="always", notes=["", "skip", ""], disabled=[1],
+                 commands=['test "$PWD" = "$HOME/bash_test"', 'false "$BE_PARAM_skip"', 'test "$BE_PARAM_port" = 42'],
+                 integers=["port"])
+        main.save([g])
+        with patch("builtins.input", side_effect=["abc","42","y"]):
+            self.assertTrue(runner.execute(main.load(main.DB)[0]))
+        with self.assertRaises(ValueError):
+            runner.execute(dict(g, disabled=[0,1,2]))
+
     def test_execution(self):
         self.assertTrue(self.run_steps(["pwd", "echo PRIVATE_TEST"]))
         self.assertFalse(self.run_steps(["false | true", "echo BAD"]))

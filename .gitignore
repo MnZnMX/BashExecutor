@@ -5,3 +5,11 @@ __pycache__/
 *.py[cod]
 .venv/
 .env
+/.tools/
+/BashExecutor-*.zip
+/desktop/node_modules/
+/desktop/dist/
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/
+/BashExecutor-Preview.exe
+/BashExecutor-Preview-alpha.*.exe

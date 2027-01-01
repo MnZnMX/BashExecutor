@@ -1,6 +1,9 @@
 """WSL 执行层。子进程直接使用终端，自动步骤的输出同步转发到终端和日志。"""
 import os
+import shlex
 import re
+from group_model import enabled_group
+from group_model import RISK, VAR, PREFIX, parameter_names, parameter_labels
 import signal
 import socket
 import select
@@ -13,47 +16,8 @@ from pathlib import Path
 from terminal_ui import CYAN, GREEN, RED, YELLOW, ask, say, PURPLE, BASH_PROMPT, enabled
 
 ROOT = Path(__file__).resolve().parent
-RISK = re.compile(
-    r"(?<![\w-])(?:rm|rmdir|unlink|shred|dd|mkfs\w*|wipefs|fdisk|parted|"
-    r"sudo|su|doas|chmod|chown|truncate|shutdown|reboot|poweroff|halt|"
-    r"kill\w*|pkill|cp|tee|install|mv|rsync|eval|exec|source|bash|sh|zsh|python\d*|"
-    r"powershell|pwsh|cmd|wsl|del|format|diskpart|systemctl|xargs)(?![\w-])"
-    r"|git\s+.*(?:reset|clean|restore|checkout|push.*-f|branch.*-D)"
-    r"|(?:docker|podman|kubectl|apt\w*|pip\d*)\s+.*(?:delete|prune|remove|purge|uninstall|down)"
-    r"|sed\s+.*-\w*i|\|\s*(?:ba)?sh\b|-delete\b|\b(?:drop|truncate)\s+(?:database|table)|>|:\(\)|\$\(|`", re.I)
-VAR = re.compile(r"\$(?:\{[!#]?)?([A-Za-z_][A-Za-z_0-9]*)")
-
-
 def confirm(prompt):
     return ask(prompt + " [y/N] ", YELLOW).strip().lower() == "y"
-
-
-PREFIX = "BE_PARAM_"
-
-
-def parameter_names(commands):
-    return list(dict.fromkeys(
-        key[len(PREFIX):] for cmd in commands for key in VAR.findall(cmd)
-        if key.startswith(PREFIX) and key != PREFIX
-    ))
-
-
-ASSIGNMENT = re.compile(
-    r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z_0-9]*)=(?:"?)(?:\$BE_PARAM_([0-9]+)|\$\{BE_PARAM_([0-9]+)\})"?\s*$'
-)
-
-
-def parameter_labels(commands):
-    labels = {n: PREFIX + n if n.isdecimal() else n for n in parameter_names(commands)}
-    aliases = {}
-    for command in commands:
-        match = ASSIGNMENT.fullmatch(command)
-        if match:
-            alias, plain, braced = match.groups()
-            aliases.setdefault(plain or braced, {})[alias] = None
-    for key, names in aliases.items():
-        labels[key] = " / ".join(names) + f" ({PREFIX}{key})"
-    return labels
 
 
 def prepare(groups, env):
@@ -73,6 +37,9 @@ def prepare(groups, env):
             if value == "" and default is not None:
                 value = default
             if value.strip() and value.isprintable():
+                if any(name in g.get("integers",[]) for g in groups) and not re.fullmatch(r"[+-]?[0-9]+",value):
+                    say(RED, "请输入整数")
+                    continue
                 env[PREFIX + name] = value
                 break
             say(RED, "请输入非空、可打印的单行文本。")
@@ -326,7 +293,11 @@ def execute(group, logging=True):
 
 
 def execute_batch(groups, logging=True):
-    directory = Path(groups[0]["cwd"]).expanduser().resolve(strict=True)
+    groups = [enabled_group(g) for g in groups]
+    for group in groups:
+        if group.get("mode") == "always":
+            group["commands"].insert(0,"builtin cd -- " + shlex.quote(os.path.expanduser(group["cwd"])))
+    directory = Path("~" if groups[0].get("mode") == "inherit" else groups[0]["cwd"]).expanduser().resolve(strict=True)
     if not directory.is_dir():
         raise ValueError("工作目录无效")
     env = os.environ.copy()
@@ -334,7 +305,7 @@ def execute_batch(groups, logging=True):
         env.pop(key, None)
     env["PWD"] = str(directory)
     if len(groups) > 1:
-        say(YELLOW, "共享 Bash · 只使用首组起始目录 · 手动模式在全部成功后开启")
+        say(YELLOW, "共享 Bash · 从首组目录启动，按组应用切换策略 · 手动模式在全部成功后开启")
     say(CYAN, f"\nWSL {env.get('WSL_DISTRO_NAME', 'Linux')} 已运行 · 用户 {os.geteuid()} · 起始目录 {str(directory)!r}")
     for pos, group in enumerate(groups, 1):
         say(YELLOW, f"[{pos}/{len(groups)}] {group['name']!r} · 每次限时 {group['timeout']} 秒 · 超时重试一次")

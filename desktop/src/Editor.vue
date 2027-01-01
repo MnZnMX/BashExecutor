@@ -1,0 +1,338 @@
+<script setup lang="ts">
+import { prefs } from "./preferences";
+import { useDrop } from "./drop";
+import { computed, ref, watch, nextTick } from "vue";
+import {
+  Save,
+  Play,
+  Plus,
+  PanelRight,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Trash2,
+  GripVertical,
+  Pencil,
+  ArrowUp,
+  ArrowDown,
+} from "lucide-vue-next";
+import {
+  parameters,
+  modes,
+  validate,
+  enabled,
+  move,
+  type Group,
+} from "./groups";
+const props = defineProps<{
+  group: Group;
+  source?: Group;
+  busy: boolean;
+  error: string;
+  closing: boolean;
+  path?: string;
+}>();
+const emit = defineEmits<{
+  save: [group: Group, exit: boolean];
+  change: [name: string, dirty: boolean];
+  trial: [group: Group];
+  discard: [];
+  dismiss: [];
+}>();
+let seq = 0;
+const row = (text = "", i = -1) => ({
+  id: ++seq,
+  text,
+  on: !props.group.disabled?.includes(i),
+  note: props.group.notes?.[i] || "",
+});
+const rows = ref(props.group.commands.map(row));
+const name = ref(props.group.name),
+  mode = ref(props.group.mode ?? "new"),
+  cwd = ref(props.group.cwd),
+  timeout = ref(props.group.timeout);
+const defaults = ref<Record<string, string>>(
+  Object.assign(Object.create(null), props.group.params),
+);
+const integers = ref(new Set(props.group.integers));
+const settings = ref(prefs.settings),
+  bottom = ref(prefs.bottom),
+  problem = ref(""),
+  list = ref<HTMLElement>();
+const fields = computed(() =>
+  parameters([{ ...props.group, commands: rows.value.map((r) => r.text) }]),
+);
+const state = computed(() =>
+  JSON.stringify([
+    name.value,
+    mode.value,
+    cwd.value,
+    timeout.value,
+    rows.value,
+    defaults.value,
+    [...integers.value],
+  ]),
+);
+const baseline = ref(state.value);
+watch(
+  () => props.source,
+  () => {
+    baseline.value = state.value;
+  },
+);
+watch([state, baseline], () => {
+  problem.value = "";
+  emit("change", name.value, !props.source || state.value !== baseline.value);
+});
+function submit(trial = false, exit = false) {
+  emit("dismiss");
+  try {
+    const g: Group = {
+      name: name.value.trim(),
+      ...(mode.value === "new" && !props.group.mode
+        ? {}
+        : { mode: mode.value }),
+      cwd: mode.value === "inherit" ? "~" : cwd.value.trim(),
+      timeout: timeout.value,
+      commands: rows.value.map((r) => r.text),
+    };
+    const off = rows.value.flatMap((r, i) => (r.on ? [] : [i]));
+    if (off.length) g.disabled = off;
+    if (rows.value.some((r) => r.note.trim()))
+      g.notes = rows.value.map((r) => r.note.trim());
+    const pairs = fields.value
+      .filter((p) => defaults.value[p.key]?.trim())
+      .map((p) => [p.key, defaults.value[p.key]]);
+    if (pairs.length) g.params = Object.fromEntries(pairs);
+    const numeric = fields.value
+      .filter((p) => integers.value.has(p.key))
+      .map((p) => p.key);
+    if (numeric.length) g.integers = numeric;
+    validate([g]);
+    if (trial) {
+      if (!enabled(g).length) throw Error("请至少启用一条命令");
+      emit("trial", g);
+    } else emit("save", g, exit);
+  } catch (e) {
+    problem.value = String(e);
+  }
+}
+function add(i = rows.value.length - 1, copy = false) {
+  rows.value.splice(i + 1, 0, copy ? { ...rows.value[i], id: ++seq } : row());
+  nextTick(() => list.value?.querySelectorAll("textarea")[i + 1]?.focus());
+}
+
+function paste(e: ClipboardEvent, i: number) {
+  const text = e.clipboardData
+    ?.getData("text/plain")
+    .replace(/\r\n?/g, "\n")
+    .trimEnd();
+  if (!text || !e.clipboardData?.getData("text/plain").match(/[\r\n]/)) return;
+  if (!text.includes("\n")) {
+    e.preventDefault();
+    const field = e.target as HTMLTextAreaElement;
+    field.setRangeText(text, field.selectionStart, field.selectionEnd, "end");
+    rows.value[i].text = field.value;
+    return;
+  }
+  e.preventDefault();
+  if (
+    !confirm(
+      "检测到多行文本。按非空行拆成独立命令？复杂语句请取消并整理成单行。",
+    )
+  )
+    return;
+  const lines = text
+    .split("\n")
+    .filter((l) => l.trim())
+    .map((l) => ({ ...row(l), on: rows.value[i].on }));
+  if (rows.value[i].text) rows.value.splice(i + 1, 0, ...lines);
+  else rows.value.splice(i, 1, ...lines);
+}
+const { line, start, end, events } = useDrop(
+  () => rows.value.map((x) => x.id),
+  (i, j) => move(rows.value, i, j - i),
+);
+</script>
+<template>
+  <section
+    :inert="busy"
+    class="studio editor"
+    @keydown.ctrl.s.prevent="submit()"
+  >
+    <div class="row page-head">
+      <Pencil />
+      <div class="spacer">
+        <input
+          aria-label="组名"
+          v-model="name"
+          placeholder="输入命令组名称"
+        /><small
+          >命令组编辑器 ·
+          {{
+            state === baseline ? (source ? "已保存" : "新草稿") : "未保存"
+          }}</small
+        >
+      </div>
+      <button class="outline" :disabled="busy" @click="submit()">
+        <Save />保存
+      </button>
+      <button class="primary" @click="submit(true)"><Play />试运行</button>
+      <button
+        title="折叠或展开执行设置"
+        :aria-expanded="settings"
+        @click="settings = !settings"
+      >
+        <PanelRight />
+      </button>
+    </div>
+    <div class="bad" v-if="problem || error">{{ problem || error }}</div>
+    <div class="studio-body">
+      <div class="stack">
+        <div class="row strip">
+          <b>命令列表</b
+          ><small
+            >{{ rows.filter((r) => r.on).length }} /
+            {{ rows.length }} 启用</small
+          ><span class="spacer" /><button @click="add()">
+            <Plus />添加命令
+          </button>
+        </div>
+        <div class="line-list" ref="list" v-on="events">
+          <div
+            v-if="line !== null"
+            class="insert-line"
+            :style="{ top: line + 'px' }"
+          ></div>
+          <div
+            class="line drop-row"
+            v-for="(r, i) in rows"
+            :key="r.id"
+            :class="{ muted: !r.on }"
+          >
+            <div class="row">
+              <span
+                draggable="true"
+                @dragstart="start($event, i)"
+                @dragend="end"
+                ><GripVertical /></span
+              ><input
+                type="checkbox"
+                v-model="r.on"
+                title="启用命令"
+              /><small>{{ i + 1 }}</small>
+              <input
+                class="spacer note"
+                v-model="r.note"
+                placeholder="# 添加注释"
+                aria-label="注释"
+              />
+              <button title="上移命令" @click="move(rows, i, -1)">
+                <ArrowUp /></button
+              ><button title="下移命令" @click="move(rows, i, 1)">
+                <ArrowDown /></button
+              ><button title="复制命令" @click="add(i, true)"><Copy /></button
+              ><button
+                title="删除命令"
+                :disabled="rows.length === 1"
+                @click="rows.splice(i, 1)"
+              >
+                <Trash2 />
+              </button>
+            </div>
+            <div class="code-edit">
+              <textarea
+                rows="1"
+                spellcheck="false"
+                placeholder='echo "$BE_PARAM_name"'
+                :aria-label="'命令 ' + (i + 1)"
+                v-model="r.text"
+                @paste="paste($event, i)"
+                @keydown.enter.prevent="add(i)"
+              ></textarea>
+              <div aria-hidden="true">
+                <template
+                  v-for="(part, j) in r.text.split(/(\$\{?BE_PARAM_\w+\}?)/)"
+                  :key="j"
+                  ><span :class="{ warn: j % 2 }">{{ part }}</span></template
+                >
+              </div>
+            </div>
+          </div>
+        </div>
+        <button class="strip" :aria-expanded="bottom" @click="bottom = !bottom">
+          参数 · {{ fields.length }}<span class="spacer" /><ChevronDown
+            v-if="bottom"
+          /><ChevronUp v-else />
+        </button>
+        <div v-show="bottom" class="defaults">
+          <small v-if="!fields.length"
+            >在命令中使用 $BE_PARAM_name，参数会自动出现在这里。</small
+          >
+          <div v-for="p in fields" :key="p.key" class="param-row">
+            <label :title="'BE_PARAM_' + p.key">{{ p.label }}</label>
+            <select
+              :aria-label="p.key + ' 类型'"
+              :value="integers.has(p.key) ? 'int' : 'text'"
+              @change="
+                integers.has(p.key)
+                  ? integers.delete(p.key)
+                  : integers.add(p.key)
+              "
+            >
+              <option value="text">文本</option>
+              <option value="int">整数</option>
+            </select>
+            <input
+              :aria-label="p.key + ' 默认值'"
+              v-model="defaults[p.key]"
+              placeholder="默认值 · 留空必填"
+            />
+          </div>
+        </div>
+      </div>
+      <section class="side" v-show="settings">
+        <h3>执行设置</h3>
+        <h4>工作目录</h4>
+        <label v-for="(label, k) in modes" :key="k" class="option"
+          ><input type="radio" v-model="mode" :value="k" />{{ label }}</label
+        >
+        <small v-if="mode === 'inherit'"
+          >当前终端 · {{ path || "新终端使用 ~" }}</small
+        >
+        <input
+          v-else
+          aria-label="指定目录"
+          v-model="cwd"
+          placeholder="~/bash_test"
+        />
+        <h4>超时与重试</h4>
+        <label class="row"
+          >单条超时<input
+            class="spacer"
+            type="number"
+            min="1"
+            max="86400"
+            v-model.number="timeout"
+          />秒</label
+        >
+        <p>超时重试 1 次</p>
+        <p>失败时停止</p>
+        <small>试运行将预览当前草稿，确认后实际执行，不修改已保存的组。</small>
+      </section>
+    </div>
+    <div class="shade" v-if="closing">
+      <section class="card">
+        <h3>保存对「{{ name || "新命令组" }}」的修改？</h3>
+        <div class="row actions">
+          <button @click="emit('dismiss')">取消</button
+          ><span class="spacer" /><button class="bad" @click="emit('discard')">
+            放弃修改</button
+          ><button class="primary" @click="submit(false, true)">
+            保存并关闭
+          </button>
+        </div>
+      </section>
+    </div>
+  </section>
+</template>

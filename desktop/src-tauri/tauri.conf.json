@@ -1,0 +1,30 @@
+{
+  "productName": "BashExecutor",
+  "version": "2.0.0-alpha.6",
+  "identifier": "io.github.mnznmx.bashexecutor",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "BashExecutor · 2.0 Preview",
+        "dragDropEnabled": false,
+        "width": 1280,
+        "height": 810,
+        "minWidth": 840,
+        "minHeight": 530
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icon.ico"]
+  }
+}

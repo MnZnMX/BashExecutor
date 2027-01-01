@@ -1,0 +1,477 @@
+// @vitest-environment jsdom
+import { mount, flushPromises } from "@vue/test-utils";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import Groups from "./src/Groups.vue";
+import { examples, fresh, parse, parameters, unique } from "./src/groups";
+import { invoke } from "@tauri-apps/api/core";
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+let raw = "";
+beforeEach(() => {
+  vi.clearAllMocks();
+  raw = JSON.stringify(examples);
+  vi.mocked(invoke).mockImplementation(async (name, args: any) => {
+    if (name === "read_groups") return raw;
+    if (args.previous !== raw) throw Error("配置冲突");
+    return (raw = JSON.stringify(args.groups));
+  });
+});
+async function screen(phase = "ready") {
+  const w = mount(Groups, {
+    props: {
+      active: 7,
+      targets: [
+        {
+          id: 7,
+          title: "已有",
+          path: "/home/demo",
+          distro: "Ubuntu",
+          done: false,
+          status: { ...fresh(), phase },
+        },
+      ],
+    },
+    global: {
+      stubs: { teleport: { template: "<section><slot /></section>" } },
+    },
+  });
+  await flushPromises();
+  return w;
+}
+describe("共享命令库", () => {
+  test("新增、命令编辑、默认值、复制、上移、搜索和删除", async () => {
+    const w = await screen();
+    const click = async (title: string) => {
+      await w.get('[title="' + title + '"]').trigger("click");
+      await flushPromises();
+    };
+    const commit = async () => {
+      await (
+        w.find(".shade .actions button:last-child").exists()
+          ? w.get(".shade .actions button:last-child")
+          : w.findAll(".editor .outline").at(-1)!
+      ).trigger("click");
+      await flushPromises();
+    };
+    await click("新增");
+    await w.get("[aria-label=组名]").setValue("测试");
+    await w.get("textarea").setValue('echo "$BE_PARAM_name"');
+    await w.get(".param-row input").setValue("demo");
+    await commit();
+    expect(parse(raw).at(-1)?.params).toEqual({ name: "demo" });
+    await w.get(".search input").setValue("测试");
+    await click("编辑");
+    await w.get("textarea").setValue("echo hello");
+    await commit();
+    expect(parse(raw).at(-1)?.params).toBeUndefined();
+    await click("复制");
+    await commit();
+    expect(parse(raw).at(-1)?.name).toBe("测试 (2)");
+    await click("上移");
+    expect(parse(raw)[2].name).toBe("测试");
+    await click("删除");
+    await commit();
+    expect(parse(raw).length).toBe(4);
+  });
+  test("同名导入保留原文；导出仅包含所选组", async () => {
+    const w = await screen();
+    const file = w.get("input[type=file]");
+    Object.defineProperty(file.element, "files", {
+      value: [{ text: async () => JSON.stringify([examples[0]]) }],
+    });
+    await file.trigger("change");
+    await flushPromises();
+    await w.get(".actions .primary").trigger("click");
+    await flushPromises();
+    const copy = parse(raw).at(-1)!;
+    expect(copy.name).toBe("环境检查 (2)");
+    await w.get(".entry input").setValue(true);
+    await w
+      .findAll("button")
+      .find((x) => x.text().includes("导出"))!
+      .trigger("click");
+    expect(parse(w.get(".scroll pre").text())).toEqual([examples[0]]);
+  });
+  test("批次按选择顺序共享参数，明确指定忙碌终端排队", async () => {
+    raw = JSON.stringify(
+      examples.map((e) => ({ ...e, commands: ['echo "$BE_PARAM_a"'] })),
+    );
+    const w = await screen("busy");
+    const checks = w.findAll(".entry input");
+    await checks[1].setValue(true);
+    await checks[0].setValue(true);
+    await w.get(".primary").trigger("click");
+    expect(w.findAll(".binding input")).toHaveLength(1);
+    await w.get(".binding input").setValue("中文");
+    await w.get(".actions .primary").trigger("click");
+    const [job, id, queue] = w.emitted("launch")![0] as any[];
+    expect([job.bindings[0].a, id, queue, job.groups[0].name]).toEqual([
+      "中文",
+      7,
+      true,
+      examples[1].name,
+    ]);
+  });
+  test("校验旧格式与数字参数别名", () => {
+    expect(() => parse("[{}]")).toThrow();
+    expect(() => parse(JSON.stringify([...examples, examples[0]]))).toThrow();
+    expect(unique(examples[0].name, examples)).toContain("(2)");
+    expect(
+      parameters([{ ...examples[0], commands: ['PORT="$BE_PARAM_1"'] }])[0]
+        .label,
+    ).toContain("PORT");
+  });
+});
+
+import App from "./src/App.vue";
+import Preview from "./src/Preview.vue";
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ onCloseRequested: vi.fn() }),
+}));
+vi.mock("./src/TerminalPane.vue", () => ({
+  default: { template: "<div class='terminal-stub'/>" },
+}));
+test("真实标签容器保留独立草稿、折叠状态和终端", async () => {
+  const w = mount(App, { attachTo: document.body });
+  await flushPromises();
+  await w.get("[title=编辑]").trigger("click");
+  await flushPromises();
+  expect(w.get("#pages").isVisible()).toBe(true);
+  await w.get("textarea").setValue("echo draft $BE_PARAM_sample");
+  await flushPromises();
+  expect(w.get(".param-row label").text()).toBe("sample");
+  await w.get(".editor .page-head button:last-child").trigger("click");
+  await w.get(".editor button.strip").trigger("click");
+  await w.get(".tabs button").trigger("click");
+  expect(w.get(".terminal-stub").isVisible()).toBe(true);
+  await w.findAll(".entry .name")[1].trigger("click");
+  expect(w.findAll(".page-tab")).toHaveLength(2);
+  await w.get(".page-tab button").trigger("click");
+  expect((w.get("textarea").element as HTMLTextAreaElement).value).toBe(
+    "echo draft $BE_PARAM_sample",
+  );
+  expect(w.get(".side").isVisible()).toBe(false);
+  expect(w.get(".defaults").isVisible()).toBe(false);
+  await w.get("[title=关闭标签]").trigger("click");
+  expect(w.get(".shade").text()).toContain("保存并关闭");
+  await w.get(".shade .bad").trigger("click");
+  expect(w.findAll(".page-tab")).toHaveLength(1);
+  w.unmount();
+});
+function preview() {
+  return mount(Preview, {
+    attachTo: document.body,
+    props: {
+      groups: examples.map((g, i) => ({
+        ...g,
+        commands: ["echo $BE_PARAM_port", "echo $BE_PARAM_skip"],
+        disabled: [1],
+        params: { port: i === 1 ? "3000" : "8000" },
+      })),
+      targets: [],
+      trial: false,
+    },
+  });
+}
+test("悬停和展开、拆分 A/B/A、重排、重复和合并", async () => {
+  const w = preview();
+  expect(w.findAll(".binding")).toHaveLength(1);
+  expect(w.get(".token").attributes("title")).toContain("默认值：8000");
+  await w.get(".token").trigger("click");
+  await flushPromises();
+  expect(document.activeElement).toBe(w.get(".binding input").element);
+  await w
+    .findAll(".binding button")
+    .filter((b) => b.text() === "拆分")[1]
+    .trigger("click");
+  await w.get(".page-head button:last-child").trigger("click");
+  expect(w.findAll(".token").map((t) => t.text())).toEqual([
+    "8000",
+    "3000",
+    "8000",
+  ]);
+  await w.get(".actions .primary").trigger("click");
+  expect(
+    (w.emitted("launch")![0][0] as any).bindings.map((b: any) => b.port),
+  ).toEqual(["8000", "3000", "8000"]);
+  await w.get(".binding input").setValue("9000");
+  await w.get("[title=下移实例]").trigger("click");
+  expect(w.findAll(".token").map((t) => t.text())).toEqual([
+    "3000",
+    "9000",
+    "9000",
+  ]);
+  await w.get("[title=重复加入]").trigger("click");
+  expect(w.findAll("article")).toHaveLength(4);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await w
+    .findAll("button")
+    .find((b) => b.text() === "重新合并")!
+    .trigger("click");
+  expect(w.findAll(".binding")).toHaveLength(1);
+  w.unmount();
+});
+test("无效整数阻止提交，取消不执行", async () => {
+  const w = mount(Preview, {
+    props: {
+      groups: [
+        { ...examples[0], commands: ["echo $BE_PARAM_a"], integers: ["a"] },
+      ],
+      targets: [],
+      trial: false,
+    },
+  });
+  await w.get(".binding input").setValue("1.5");
+  await w.get(".actions .primary").trigger("click");
+  expect(w.text()).toContain("请输入整数");
+  await w.get(".actions .outline").trigger("click");
+  expect(w.emitted("launch")).toBeUndefined();
+});
+
+test("试运行只使用草稿，禁用项不收集参数；取消回到编辑器", async () => {
+  const w = await screen();
+  await w.get("[title=编辑]").trigger("click");
+  await w.get("textarea").setValue("echo $BE_PARAM_skip");
+  await w.get(".line input[type=checkbox]").setValue(false);
+  await w.get(".editor .primary").trigger("click");
+  expect(w.findAll(".binding")).toHaveLength(0);
+  expect(w.findAll(".cmd")).toHaveLength(2);
+  await w.get(".preview .actions .outline").trigger("click");
+  expect(w.vm.activePage).toBe(1);
+  expect(parse(raw)[0].commands[0]).toBe("pwd");
+  await w.get(".editor .outline").trigger("click");
+  await flushPromises();
+  expect(parse(raw)[0].disabled).toEqual([0]);
+});
+
+import Tasks from "./src/Tasks.vue";
+test("选择序号与取消后的补位一致", async () => {
+  const w = await screen();
+  const choices = w.findAll(".pick input");
+  await choices[2].setValue(true);
+  await choices[0].setValue(true);
+  await choices[1].setValue(true);
+  expect(w.findAll(".pick span").map((x) => x.text())).toEqual(["2", "3", "1"]);
+  await choices[0].setValue(false);
+  expect(w.findAll(".pick span").map((x) => x.text())).toEqual(["", "2", "1"]);
+});
+test("预览拖放使用上下半区的间隙，绿线与落点一致", async () => {
+  const w = preview();
+  const list = w.get(".line-list");
+  Object.defineProperty(list.element, "scrollHeight", { value: 150 });
+  function rects() {
+    w.findAll(".drop-row").forEach((row, i) =>
+      vi.spyOn(row.element, "getBoundingClientRect").mockReturnValue({
+        top: 50 * i,
+        bottom: 50 * i + 50,
+        height: 50,
+      } as DOMRect),
+    );
+  }
+  rects();
+  const drag = async (i: number, y: number) => {
+    await w.findAll("[draggable=true]")[i].trigger("dragstart");
+    await list.trigger("dragover", { clientY: y });
+    expect(w.get(".insert-line").attributes("style")).toContain("100px");
+    await list.trigger("drop", { clientY: y });
+    expect(w.find(".insert-line").exists()).toBe(false);
+  };
+  await drag(0, 93);
+  expect(w.findAll("article")[1].text()).toContain(examples[0].name);
+  rects();
+  await w.findAll("[draggable=true]")[2].trigger("dragstart");
+  await list.trigger("dragover", { clientY: 12 });
+  expect(w.get(".insert-line").attributes("style")).toContain("1px");
+  await list.trigger("drop", { clientY: 12 });
+  expect(w.findAll("article")[0].text()).toContain(examples[2].name);
+  w.unmount();
+});
+test("活动任务与队列控制使用当前终端 ID 和批次 ID", async () => {
+  vi.mocked(invoke).mockResolvedValue(undefined);
+  const info = {
+    id: 42,
+    total: 7,
+    groups: [
+      { name: "准备", count: 3 },
+      { name: "训练", count: 2 },
+      { name: "报告", count: 2 },
+    ],
+  };
+  const w = mount(Tasks, {
+    props: {
+      id: 7,
+      status: {
+        ...fresh(),
+        phase: "running",
+        waiting: 2,
+        queue: [
+          { ...info, id: 43 },
+          { ...info, id: 44 },
+        ],
+        task: {
+          ...info,
+          done: 4,
+          attempt: 1,
+          elapsed: 78,
+          stepElapsed: 18,
+          index: 1,
+        },
+      },
+    },
+  });
+  expect(w.text()).toContain("57%");
+  expect(w.text()).toContain("01:18");
+  expect(w.findAll(".stage")[1].text()).toContain("1/2");
+  await w.get(".controls button").trigger("click");
+  expect(invoke).toHaveBeenLastCalledWith("terminal_event", {
+    id: 7,
+    event: { kind: "pause", id: 42 },
+  });
+  await w.get(".pending-item .ellipsis").trigger("click");
+  expect(invoke).toHaveBeenLastCalledWith("terminal_event", {
+    id: 7,
+    event: { kind: "inspect", id: 43 },
+  });
+  await w.get("[title=延后]").trigger("click");
+  expect(invoke).toHaveBeenLastCalledWith("terminal_event", {
+    id: 7,
+    event: { kind: "reorder", order: [44, 43] },
+  });
+  await w.get("[title=取消排队]").trigger("click");
+  expect(invoke).toHaveBeenLastCalledWith("terminal_event", {
+    id: 7,
+    event: { kind: "cancel", id: 43 },
+  });
+});
+test("移出排队后重新预览选择新终端并保留拆分值", async () => {
+  const w = await screen();
+  w.vm.review({
+    groups: examples.map((g) => ({ ...g, commands: ["echo $BE_PARAM_port"] })),
+    bindings: [{ port: "8000" }, { port: "3000" }, { port: "8000" }],
+  });
+  await flushPromises();
+  expect(w.emitted("launch")).toBeUndefined();
+  await w.get(".preview .actions .primary").trigger("click");
+  const [job, id] = w.emitted("launch")![0] as any[];
+  expect(id).toBe(0);
+  expect(job.bindings.map((p: any) => p.port)).toEqual([
+    "8000",
+    "3000",
+    "8000",
+  ]);
+});
+
+test("历史页失败定位、查找输出和重新执行必须经过预览", async () => {
+  const job = {
+    groups: [
+      {
+        ...examples[0],
+        name: "已删除的旧组",
+        commands: ["echo $BE_PARAM_ver", "false", "echo skip"],
+      },
+    ],
+    bindings: [{ ver: "example-19" }],
+  };
+  const data = {
+    id: "100-3",
+    terminal: 3,
+    start: Date.now(),
+    ms: 300,
+    cwd: "~/bash_test",
+    result: "失败",
+    message: "exit=1",
+    done: 1,
+    job,
+    bytes: 88,
+    attempts: [
+      { step: 0, number: 1, result: "成功", path: "~", ms: 20, code: 0 },
+      { step: 1, number: 1, result: "失败", path: "~", ms: 280, code: 1 },
+    ],
+    output: ["example-19", "failure-line"],
+  };
+  vi.mocked(invoke).mockImplementation(async (name) => {
+    if (name === "read_groups") return raw;
+    if (name === "history_list")
+      return { records: [data], folder: "logs/desktop", skipped: 0 };
+    if (name === "history_detail") return data;
+    throw Error("未确认任务不应直接执行");
+  });
+  const w = mount(App, { attachTo: document.body });
+  await flushPromises();
+  await w
+    .findAll("button")
+    .find((b) => b.text().includes("执行历史与日志"))!
+    .trigger("click");
+  await flushPromises();
+  expect(w.get("#past").isVisible()).toBe(true);
+  expect(w.get(".log-text").text()).toContain("failure-line");
+  expect(w.get(".trail").text()).toContain("未执行");
+  await w.get(".hist-controls input").setValue("example-19");
+  expect(w.get(".log-text mark").text()).toBe("example-19");
+  await w.get(".trail button").trigger("click");
+  expect(w.get(".compare").text()).toContain("echo example-19");
+  await w.get("#past input").setValue("不匹配");
+  expect(w.find(".past-item").exists()).toBe(false);
+  await w.get("#past input").setValue("example-19");
+  await flushPromises();
+  await w.get(".history .primary").trigger("click");
+  expect(w.get(".preview").isVisible()).toBe(true);
+  expect((w.get(".binding input").element as HTMLInputElement).value).toBe(
+    "example-19",
+  );
+  expect(w.get(".preview").text()).toContain("历史快照");
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.some(([method]) => method === "terminal_event"),
+  ).toBe(false);
+  w.unmount();
+});
+test("预览支持关闭历史并自动排除常见敏感字段", async () => {
+  const w = preview();
+  await w.get(".recording input").setValue(false);
+  await w.get(".actions .primary").trigger("click");
+  expect((w.emitted("launch")![0][0] as any).record).toBe(false);
+  w.unmount();
+  const sensitive = mount(Preview, {
+    props: {
+      groups: [{ ...examples[0], commands: ["echo $BE_PARAM_password"] }],
+      targets: [],
+      trial: false,
+    },
+  });
+  expect(sensitive.text()).toContain("本批不保存");
+  expect(sensitive.find(".recording input").exists()).toBe(false);
+});
+
+import { prefs, read, defaults, apply } from "./src/preferences";
+test("设置独立标签、校验、跨分类应用、恢复默认与持久化", async () => {
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    await w
+      .findAll("button")
+      .find((b) => b.text().includes("软件设置"))!
+      .trigger("click");
+    await flushPromises();
+    expect(w.get("#prefs").isVisible()).toBe(true);
+    await w.get("[aria-label=新终端起始目录]").setValue("relative");
+    await w.get(".options .primary").trigger("click");
+    expect(prefs.cwd).toBe("~");
+    await w.get(".options .actions .outline").trigger("click");
+    await w.get("#prefs input").setValue("高对比度");
+    await w.get("[aria-label=高对比度]").setValue(true);
+    await w.get("#prefs input").setValue("字号");
+    await w.get("[aria-label=终端字号]").setValue(19);
+    expect(prefs.font).toBe(15);
+    await w.get(".options .primary").trigger("click");
+    expect(read().font).toBe(19);
+    expect(document.documentElement.classList.contains("contrast")).toBe(true);
+    await w.get(".options .page-head button").trigger("click");
+    await w.get(".options .primary").trigger("click");
+    expect(prefs.font).toBe(15);
+    expect(prefs.contrast).toBe(true);
+  } finally {
+    apply(defaults);
+    w.unmount();
+  }
+});

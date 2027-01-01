@@ -1,0 +1,215 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod groups;
+mod history;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
+    process::{Command, Stdio},
+    sync::{mpsc, Mutex},
+    thread,
+};
+use tauri::{ipc::Channel, Manager, State};
+
+fn spawn_bridge() -> Result<std::process::Child, String> {
+    // Stream bundled Python over stdin to avoid Windows command line size limits.
+    const SOURCE: &str = concat!(
+        include_str!("../../../group_model.py"),
+        "\n",
+        include_str!("../backend/session.py"),
+        "\n",
+        include_str!("../backend/bridge.py")
+    );
+    let mut child = Command::new("wsl.exe")
+        .args([
+            "--exec",
+            "python3",
+            "-I",
+            "-B",
+            "-u",
+            "-c",
+            "import sys\nf=sys.stdin.buffer.raw\nn=int(f.readline())\nb=bytearray()\nwhile len(b)<n:\n chunk=f.read(n-len(b))\n if not chunk: sys.exit(1)\n b.extend(chunk)\nexec(b)",
+        ])
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("无法启动 WSL: {e}"))?;
+    let input = child.stdin.as_mut().unwrap();
+    writeln!(input, "{}", SOURCE.len())
+        .and_then(|_| input.write_all(SOURCE.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    Ok(child)
+}
+
+#[derive(Default)]
+struct Sessions(Mutex<HashMap<u32, mpsc::Sender<Value>>>);
+
+#[tauri::command]
+async fn open_terminal(
+    app: tauri::AppHandle,
+    id: u32,
+    cols: u16,
+    rows: u16,
+    cwd: Option<String>,
+    events: Channel<Value>,
+) -> Result<(), String> {
+    let sessions = app.state::<Sessions>();
+    let mut map = sessions.0.lock().unwrap();
+    if map.contains_key(&id) || map.len() >= 12 {
+        return Err("终端已存在或达到 12 个会话上限".into());
+    }
+    let mut child = spawn_bridge()?;
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let errors = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel::<Value>();
+    tx.send(json!({"cols":cols,"rows":rows,"cwd":cwd})).unwrap();
+    map.insert(id, tx);
+    drop(map);
+    thread::spawn(move || {
+        for message in rx {
+            if writeln!(input, "{message}").is_err() {
+                break;
+            }
+        }
+    });
+    let stderr = thread::spawn(move || {
+        use std::io::Read;
+        let mut data = Vec::new();
+        let _ = BufReader::new(errors).take(32768).read_to_end(&mut data);
+        String::from_utf8_lossy(&data).replace('\0', "")
+    });
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Ok(mut event) = serde_json::from_str::<Value>(&line) {
+                if event["kind"] == "history" {
+                    event = match history::store(id, event["value"].take()) {
+                        Ok(key) => json!({"kind":"saved","value":key}),
+                        Err(e) => json!({"kind":"archive_error","value":e}),
+                    };
+                }
+                if events.send(event).is_err() {
+                    break;
+                }
+            }
+        }
+        app.state::<Sessions>().0.lock().unwrap().remove(&id);
+        let ok = child.wait().is_ok_and(|s| s.success());
+        let details = stderr.join().unwrap_or_default();
+        let message = if ok {
+            "会话已结束".to_string()
+        } else {
+            format!("WSL 会话异常结束，请检查默认发行版与 Python 3。\r\n{details}")
+        };
+        let _ = events.send(json!({"kind":"exit","value":message}));
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn terminal_event(id: u32, event: Value, sessions: State<Sessions>) -> Result<(), String> {
+    let mut map = sessions.0.lock().unwrap();
+    if event["kind"] == "close" {
+        map.remove(&id);
+        return Ok(());
+    }
+    let tx = map.get(&id).ok_or("会话已关闭")?;
+    tx.send(event).map_err(|_| "终端连接中断".into())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Sessions::default())
+        .invoke_handler(tauri::generate_handler![
+            open_terminal,
+            terminal_event,
+            groups::read_groups,
+            history::history_list,
+            history::history_detail,
+            history::history_remove,
+            groups::save_groups
+        ])
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<Sessions>().0.lock().unwrap().clear();
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("BashExecutor 启动失败");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    #[ignore = "requires WSL and Python 3"]
+    fn windows_wsl_pty_roundtrip() {
+        let mut proc = spawn_bridge().unwrap();
+        let mut input = proc.stdin.take().unwrap();
+        let output = proc.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if tx
+                    .send(serde_json::from_str::<Value>(&line).unwrap())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        writeln!(
+            input,
+            "{}",
+            json!({"cols":80,"rows":24,"cwd":"~/bash_test"})
+        )
+        .unwrap();
+        let mut text = String::new();
+        let mut started = false;
+        loop {
+            let message = rx
+                .recv_timeout(Duration::from_secs(12))
+                .expect("WSL timeout");
+            match message["kind"].as_str().unwrap() {
+                "prompt" if !started => {
+                    started = true;
+                    writeln!(
+                        input,
+                        "{}",
+                        json!({"kind":"input","data":"export BE_MANUAL=中文; BEFORE=$BASHPID; TOTAL=$((17+25))\r"})
+                    )
+                    .unwrap();
+                }
+                "prompt" => {
+                    if !text.contains("sent-batch") {
+                        text.push_str("sent-batch");
+                        let batch = json!({"kind":"submit","params":{}, "groups":[{
+                            "name":"检查","cwd":"~","timeout":3,
+                            "commands":["test \"$BASHPID\" = \"$BEFORE\"", "echo $BE_MANUAL-$TOTAL"]
+                        }]});
+                        writeln!(input, "{}", batch).unwrap();
+                    }
+                }
+                "confirm" => panic!("Unexpected confirmation request"),
+                "result" => {
+                    assert_eq!(message["value"]["error"], false);
+                    assert!(text.contains("中文-42"));
+                    break;
+                }
+                "output" => {
+                    text.push_str(message["value"].as_str().unwrap());
+                    writeln!(input, "{}", json!({"kind":"ack"})).unwrap();
+                }
+                _ => {}
+            }
+        }
+        drop(input);
+        assert!(proc.wait().unwrap().success());
+    }
+}

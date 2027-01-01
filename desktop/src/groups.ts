@@ -1,0 +1,229 @@
+export type Group = {
+  mode?: "inherit" | "new" | "always";
+  disabled?: number[];
+  notes?: string[];
+  integers?: string[];
+  name: string;
+  cwd: string;
+  timeout: number;
+  commands: string[];
+  params?: Record<string, string>;
+};
+export type Job = {
+  record?: boolean;
+  parent?: string;
+  groups: Group[];
+  bindings: Record<string, string>[];
+};
+export type Batch = {
+  id: number;
+  groups: { name: string; count: number }[];
+  total: number;
+};
+export type Progress = Batch & {
+  index: number;
+  done: number;
+  elapsed: number;
+  stepElapsed: number;
+  attempt: number;
+};
+export type Status = {
+  busySeconds: number;
+  task?: Progress;
+  queue: Batch[];
+  recent?: Progress & { failed: boolean; message: string };
+  phase: string;
+  waiting: number;
+  progress: string;
+  paused: boolean;
+};
+export const labels: Record<string, string> = {
+  starting: "连接中",
+  ready: "空闲",
+  editing: "编辑中",
+  busy: "忙碌",
+  checking: "检查中",
+  accepted: "已接收",
+  preparing: "准备中",
+  confirm: "等待确认",
+  running: "执行中",
+  stopping: "正在停止",
+  interrupting: "中断中",
+  unknown: "状态未知",
+  closed: "已断开",
+};
+export const fresh = (): Status => ({
+  phase: "starting",
+  busySeconds: 0,
+  queue: [],
+  waiting: 0,
+  progress: "",
+  paused: false,
+});
+export const blank = (): Group => ({
+  name: "",
+  cwd: "~",
+  timeout: 60,
+  commands: [""],
+});
+export const examples: Group[] = [
+  { ...blank(), name: "环境检查", commands: ["pwd", "whoami", "uname -sr"] },
+  { ...blank(), name: "磁盘与内存", commands: ["df -h /", "free -h"] },
+  {
+    ...blank(),
+    name: "工具版本",
+    commands: ["bash --version", "python3 --version"],
+  },
+];
+export function parameters(groups: Group[]) {
+  const found = new Map<
+    string,
+    { key: string; label: string; defaults: Set<string> }
+  >();
+  for (const group of groups)
+    for (const cmd of group.commands) {
+      for (const match of cmd.matchAll(
+        /\$(?:\{[!#]?)?BE_PARAM_([a-zA-Z0-9_]+)/g,
+      )) {
+        const key = match[1];
+        if (!found.has(key))
+          found.set(key, {
+            key,
+            label: /^\d+$/.test(key) ? "BE_PARAM_" + key : key,
+            defaults: new Set(),
+          });
+        const entry = found.get(key)!;
+        const alias = cmd.match(
+          /^\s*(?:export\s+)?(\w+)="?\$\{?BE_PARAM_\d+\}?"?\s*$/,
+        );
+        if (alias) entry.label = alias[1] + " (BE_PARAM_" + key + ")";
+        const val = group.params?.[key];
+        if (typeof val === "string") entry.defaults.add(val);
+      }
+    }
+  return [...found.values()];
+}
+const printable = (s: unknown) =>
+  typeof s === "string" && s.trim() && !/[\p{C}\p{Zl}\p{Zp}]/u.test(s);
+export function validate(list: Group[]) {
+  if (!Array.isArray(list)) throw Error("JSON 顶层必须是数组");
+  const names = new Set<string>();
+  for (const g of list) {
+    if (
+      !g ||
+      !printable(g.name) ||
+      Object.keys(g).some(
+        (k) =>
+          ![
+            "name",
+            "cwd",
+            "timeout",
+            "commands",
+            "params",
+            "mode",
+            "notes",
+            "disabled",
+            "integers",
+          ].includes(k),
+      )
+    )
+      throw Error("请填写有效名称并使用 CLI v1 格式");
+    if (names.has(g.name)) throw Error("名称重复：" + g.name);
+    names.add(g.name);
+    if (!printable(g.cwd) || !/^(\/|~\/|~$)/.test(g.cwd))
+      throw Error("请输入 WSL 绝对路径或 ~/ 路径");
+    if (!Number.isInteger(g.timeout) || g.timeout < 1 || g.timeout > 86400)
+      throw Error("超时须为 1 至 86400 秒");
+    if (
+      !Array.isArray(g.commands) ||
+      !g.commands.length ||
+      !g.commands.every(printable)
+    )
+      throw Error("请填写命令，每行一条，不能有空行或控制字符");
+    const keys = parameters([g]).map((p) => p.key);
+    if (g.mode !== undefined && !["new", "inherit", "always"].includes(g.mode))
+      throw Error("工作目录策略无效");
+    if (
+      g.disabled !== undefined &&
+      (!Array.isArray(g.disabled) ||
+        g.disabled.some(
+          (i) => !Number.isInteger(i) || i < 0 || i >= g.commands.length,
+        ))
+    )
+      throw Error("禁用序号无效");
+    if (
+      g.notes !== undefined &&
+      (!Array.isArray(g.notes) ||
+        g.notes.length !== g.commands.length ||
+        g.notes.some((n) => n !== "" && !printable(n)))
+    )
+      throw Error("注释无效");
+    if (
+      g.integers !== undefined &&
+      (!Array.isArray(g.integers) ||
+        g.integers.some(
+          (k) =>
+            !keys.includes(k) ||
+            (g.params?.[k] !== undefined && !integer.test(g.params[k])),
+        ))
+    )
+      throw Error("整数参数或默认值无效");
+    if (
+      g.params !== undefined &&
+      (!g.params ||
+        typeof g.params !== "object" ||
+        Array.isArray(g.params) ||
+        Object.entries(g.params).some(
+          ([k, v]) => !keys.includes(k) || !printable(v),
+        ))
+    )
+      throw Error("参数默认值须为命令中引用的非空字符串");
+  }
+  return list;
+}
+export const parse = (s: string) =>
+  validate(JSON.parse(s.replace(/^\uFEFF/, "")));
+export function unique(name: string, list: Group[]) {
+  let n = 2,
+    candidate = name;
+  while (list.some((g) => g.name === candidate))
+    candidate = name + " (" + n++ + ")";
+  return candidate;
+}
+export function move<T>(items: T[], i: number, delta: number) {
+  if (i < 0 || i + delta < 0 || i + delta >= items.length) return;
+  items.splice(i + delta, 0, items.splice(i, 1)[0]);
+}
+
+export const integer = /^[+-]?[0-9]+$/;
+export const modes = {
+  inherit: "继承当前终端目录",
+  new: "仅新建终端时指定目录",
+  always: "每次执行前切换目录",
+};
+export const startPath = (g: Group) => (g.mode === "inherit" ? "~" : g.cwd);
+export const enabled = (g: Group) =>
+  g.commands.filter((_, i) => !g.disabled?.includes(i));
+export type Target = {
+  id: number;
+  title: string;
+  path: string;
+  distro: string;
+  done: boolean;
+  status: Status;
+};
+export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+// Preview mirror of group_model.RISK. Bash always checks again.
+export const risk = new RegExp(
+  "(?<![\\w-])(?:rm|rmdir|unlink|shred|dd|mkfs\\w*|wipefs|fdisk|parted|sudo|su|doas|chmod|chown|truncate|shutdown|reboot|poweroff|halt|kill\\w*|pkill|cp|tee|install|mv|rsync|eval|exec|source|bash|sh|zsh|python\\d*|powershell|pwsh|cmd|wsl|del|format|diskpart|systemctl|xargs)(?![\\w-])|git\\s+.*(?:reset|clean|restore|checkout|push.*-f|branch.*-D)|(?:docker|podman|kubectl|apt\\w*|pip\\d*)\\s+.*(?:delete|prune|remove|purge|uninstall|down)|sed\\s+.*-\\w*i|\\|\\s*(?:ba)?sh\\b|-delete\\b|\\b(?:drop|truncate)\\s+(?:database|table)|>|:\\(\\)|\\$\\(|`",
+  "i",
+);
+
+export function duration(seconds: number) {
+  const part = (n: number) => String(n).padStart(2, "0");
+  return part(Math.floor(seconds / 60)) + ":" + part(seconds % 60);
+}
+export function describe(s: Status) {
+  if (s.paused && s.phase === "ready") return "已暂停";
+  return labels[s.phase];
+}

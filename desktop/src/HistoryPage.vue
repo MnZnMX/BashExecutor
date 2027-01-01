@@ -1,0 +1,491 @@
+<script setup lang="ts">
+import {
+  computed,
+  ref,
+  nextTick,
+  watch,
+  onMounted,
+  onBeforeUnmount,
+} from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  History,
+  Search,
+  RefreshCw,
+  Download,
+  ArrowLeft,
+  RotateCcw,
+  Folder,
+  LocateFixed,
+  Copy,
+} from "lucide-vue-next";
+import { validate, clone, type Job } from "./groups";
+type Attempt = {
+  step: number;
+  number: number;
+  path: string;
+  result: string;
+  code: number | null;
+  ms: number;
+  truncated: boolean;
+};
+type Run = {
+  id: string;
+  start: number;
+  ms: number;
+  cwd: string;
+  distro: string;
+  terminal: number;
+  result: string;
+  done: number;
+  message: string;
+  job: Job;
+  bytes: number | null;
+};
+type Detail = Run & { attempts: Attempt[]; output?: string[] };
+const props = defineProps<{ active: boolean }>();
+const emit = defineEmits<{ back: []; review: [job: Job] }>();
+const runs = ref<Run[]>([]),
+  detail = ref<Detail>(),
+  folder = ref(""),
+  query = ref(""),
+  filter = ref(""),
+  days = ref(0),
+  step = ref(0),
+  find = ref(""),
+  tab = ref("运行日志"),
+  notice = ref(""),
+  skipped = ref(0),
+  busy = ref(false);
+const time = (ms: number) =>
+  new Date(ms).toLocaleString("zh-CN", { hour12: false });
+const elapsed = (ms: number) => (ms / 1000).toFixed(2) + " 秒";
+const size = (n: number | null) =>
+  n === null ? "已清理" : n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KiB";
+const title = (r: Run) => r.job.groups.map((g) => g.name).join(" → ");
+const results = computed(() =>
+  runs.value.filter(
+    (r) =>
+      (!filter.value || r.result === filter.value) &&
+      (!days.value || r.start >= Date.now() - days.value * 86400000) &&
+      [
+        title(r),
+        r.distro,
+        "终端 " + r.terminal,
+        r.cwd,
+        ...r.job.groups.flatMap((g) => g.commands),
+        JSON.stringify(r.job.bindings),
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.value.trim().toLowerCase()),
+  ),
+);
+const steps = computed(
+  () =>
+    detail.value?.job.groups.flatMap((g, i) =>
+      g.commands.map((cmd, j) => ({
+        cmd,
+        i,
+        j,
+        name: g.name,
+        values: detail.value!.job.bindings[i],
+        defaults: g.params || {},
+      })),
+    ) ?? [],
+);
+const current = computed(() => steps.value[step.value]);
+const expanded = computed(() =>
+  current.value?.cmd.replace(
+    /\$(?:\{)?BE_PARAM_([a-zA-Z0-9_]+)\}?/g,
+    (raw, k) => current.value.values[k] ?? raw,
+  ),
+);
+const attempts = computed(
+  () =>
+    detail.value?.attempts.map((a, i) => ({
+      ...a,
+      text: detail.value!.output?.[i] ?? "",
+    })) ?? [],
+);
+const failed = computed(() =>
+  detail.value && detail.value.result !== "成功"
+    ? Math.min(detail.value.done, steps.value.length - 1)
+    : -1,
+);
+const log = computed(() =>
+  attempts.value.filter((a) =>
+    find.value
+      ? a.text.toLowerCase().includes(find.value.toLowerCase())
+      : a.step === step.value,
+  ),
+);
+const summary = computed(() =>
+  runs.value.reduce((sum, r) => sum + (r.bytes ?? 0), 0),
+);
+let request = 0,
+  listing = 0;
+const trail = ref<HTMLElement>();
+function focus(n: number) {
+  step.value = n;
+  find.value = "";
+  tab.value = "运行日志";
+  nextTick(() =>
+    trail.value?.children[n]?.scrollIntoView?.({
+      block: "nearest",
+      inline: "nearest",
+    }),
+  );
+}
+async function select(id?: string) {
+  const ticket = ++request;
+  detail.value = undefined;
+  if (!id) return;
+  try {
+    const data = await invoke<Detail>("history_detail", { id });
+    if (ticket !== request) return;
+    data.job.groups.forEach((g) => validate([g]));
+    if (data.job.groups.length !== data.job.bindings.length)
+      throw Error("参数快照不完整");
+    const count = data.job.groups.reduce(
+      (sum, g) => sum + g.commands.length,
+      0,
+    );
+    if (
+      !Array.isArray(data.attempts) ||
+      data.attempts.some(
+        (a) => !Number.isInteger(a.step) || a.step < 0 || a.step >= count,
+      ) ||
+      data.job.bindings.some(
+        (b) => !b || Object.values(b).some((v) => typeof v !== "string"),
+      )
+    )
+      throw Error("历史步骤或参数损坏");
+    detail.value = data;
+    focus(failed.value >= 0 ? failed.value : 0);
+  } catch (e) {
+    if (ticket === request) notice.value = String(e);
+  }
+}
+async function refresh(force = false) {
+  const ticket = ++listing;
+  try {
+    const data = await invoke<{
+      records: Run[];
+      skipped: number;
+      folder: string;
+    }>("history_list");
+    if (ticket !== listing) return;
+    skipped.value = data.skipped;
+    folder.value = data.folder;
+    runs.value = data.records.filter((r) => {
+      try {
+        if (!r.job.groups.length) throw Error();
+        r.job.groups.forEach((g) => validate([g]));
+        return true;
+      } catch {
+        skipped.value++;
+        return false;
+      }
+    });
+    if (force && results.value.some((r) => r.id === detail.value?.id))
+      await select(detail.value?.id);
+  } catch (e) {
+    notice.value = String(e);
+  }
+}
+watch(results, (list) => {
+  if (!list.some((r) => r.id === detail.value?.id)) void select(list[0]?.id);
+});
+function reload() {
+  if (props.active) void refresh();
+}
+watch(() => props.active, reload);
+onMounted(() => {
+  reload();
+  window.addEventListener("history-saved", reload);
+});
+onBeforeUnmount(() => window.removeEventListener("history-saved", reload));
+function replay(part = false) {
+  const d = detail.value!;
+  const job = clone(d.job);
+  if (part) {
+    const i = current.value.i;
+    job.groups = job.groups.slice(i);
+    job.bindings = job.bindings.slice(i);
+  }
+  emit("review", { ...job, parent: d.id });
+}
+async function remove(whole: boolean) {
+  const d = detail.value!;
+  if (
+    !confirm(
+      whole
+        ? "永久删除本条历史、参数快照和关联输出？"
+        : "仅删除本批次输出？命令、参数和结果仍会保留。",
+    )
+  )
+    return;
+  busy.value = true;
+  try {
+    await invoke("history_remove", { id: d.id, whole });
+    await refresh(true);
+    notice.value = whole ? "已删除历史" : "已清理输出";
+  } catch (e) {
+    notice.value = String(e);
+  } finally {
+    busy.value = false;
+  }
+}
+function exportLog() {
+  const d = detail.value!;
+  const text = attempts.value
+    .map((a) =>
+      [
+        steps.value[a.step].name +
+          " · 第 " +
+          (steps.value[a.step].j + 1) +
+          " 条 · 第 " +
+          a.number +
+          " 次 · " +
+          a.result +
+          (a.code == null ? "" : " exit=" + a.code) +
+          " · " +
+          elapsed(a.ms) +
+          " · " +
+          a.path,
+        "$ " + steps.value[a.step].cmd,
+        a.truncated ? "[仅保留末尾]" : "",
+        a.text,
+      ].join("\n"),
+    )
+    .join("\n\n");
+  const link = document.createElement("a");
+  link.download = "BashExecutor-" + d.id + ".log";
+  link.href = URL.createObjectURL(
+    new Blob([text], { type: "text/plain;charset=utf-8" }),
+  );
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notice.value = "已复制";
+  } catch {
+    notice.value = "无法访问剪贴板，请手动选择文本复制";
+  }
+}
+function parts(text: string) {
+  if (!find.value) return [text];
+  return text.split(
+    new RegExp(
+      "(" + find.value.replace(/[.*+?^$()|[\]\\]/g, "\\$&") + ")",
+      "gi",
+    ),
+  );
+}
+</script>
+<template>
+  <section class="studio history">
+    <Teleport to="#past">
+      <div class="row">
+        <b class="spacer"><History /> 历史任务</b
+        ><button title="刷新历史" @click="refresh(true)"><RefreshCw /></button
+        ><button @click="emit('back')" title="返回终端"><ArrowLeft /></button>
+      </div>
+      <label class="search"
+        ><Search /><input
+          v-model="query"
+          placeholder="搜索组名、命令、参数或终端"
+      /></label>
+      <div class="row">
+        <select aria-label="历史时间范围" v-model="days">
+          <option :value="0">全部时间</option>
+          <option v-for="d in [1, 7, 30]" :value="d">近 {{ d }} 天</option>
+        </select>
+        <select aria-label="历史状态" v-model="filter">
+          <option value="">全部状态</option>
+          <option
+            v-for="s in ['成功', '失败', '超时', '已取消', '已停止', '已断开']"
+          >
+            {{ s }}
+          </option>
+        </select>
+      </div>
+      <small>{{ results.length }} 条记录 · 输出 {{ size(summary) }}</small>
+      <div class="library">
+        <button
+          class="past-item"
+          v-for="r in results"
+          :key="r.id"
+          :class="{ chosen: detail?.id === r.id }"
+          @click="select(r.id)"
+        >
+          <div class="row">
+            <span class="ellipsis spacer" :title="title(r)">{{
+              title(r)
+            }}</span><small :class="r.result === '成功' ? 'mint' : 'bad'">{{
+              r.result
+            }}</small>
+          </div>
+          <small
+            >{{ time(r.start) }}<br />终端 {{ r.terminal }} ·
+            {{ elapsed(r.ms) }}</small
+          >
+        </button>
+      </div>
+      <button v-if="detail" @click="tab = '日志文件'">
+        <Folder />日志文件管理
+      </button>
+    </Teleport>
+    <small v-if="skipped" class="warn"
+      >已跳过 {{ skipped }} 条无法读取的历史记录</small
+    >
+    <button v-if="notice" class="warn" @click="notice = ''">
+      {{ notice }} ×
+    </button>
+    <template v-if="detail && current">
+      <div class="row page-head">
+        <div class="spacer">
+          <b>{{ title(detail) }}</b>　<span
+            :class="detail.result === '成功' ? 'mint' : 'bad'"
+            >{{ detail.result }}</span
+          ><br />
+          <small
+            >{{ time(detail.start) }} · {{ elapsed(detail.ms) }} ·
+            {{ detail.distro }} · 终端 {{ detail.terminal }} ·
+            {{ detail.cwd }}</small
+          >
+        </div>
+        <button class="outline" :disabled="!detail.output" @click="exportLog">
+          <Download />导出日志
+        </button>
+        <button class="primary" @click="replay()"><RotateCcw />重新执行</button>
+      </div>
+      <div ref="trail" class="trail">
+        <button
+          v-for="(s, i) in steps"
+          :key="i"
+          :class="{ chosen: step === i, bad: failed === i }"
+          @click="focus(i)"
+        >
+          {{ i < detail.done ? "✓" : i === failed ? "×" : "○" }} {{ s.i + 1 }} ·
+          {{ s.name }} / {{ s.j + 1 }}
+          {{ i > failed && failed >= 0 ? "未执行" : "" }}
+        </button>
+      </div>
+      <div class="compare">
+        <div>
+          <div class="row">
+            <b>原始命令</b
+            ><button title="复制原命令" @click="copy(current.cmd)">
+              <Copy />
+            </button>
+          </div>
+          <pre>{{ current.cmd }}</pre>
+          <small>参数展开演示</small>
+          <pre class="mint">{{ expanded }}</pre>
+        </div>
+        <div>
+          <h3>参数快照</h3>
+          <div
+            v-for="(value, key) in current.values"
+            :key="key"
+            class="snapshot"
+          >
+            <code>{{ key }}</code><span class="mint">{{ value }}</span
+            ><small>默认值 · {{ current.defaults[key] ?? "无" }}</small>
+          </div>
+          <small v-if="!Object.keys(current.values).length">本组无参数</small>
+        </div>
+      </div>
+      <div class="row hist-controls">
+        <button
+          v-for="label in ['运行日志', '执行详情', '日志文件']"
+          :class="{ chosen: tab === label }"
+          @click="tab = label"
+        >
+          {{ label }}
+        </button>
+        <label v-if="tab === '运行日志'" class="search spacer"
+          ><Search /><input v-model="find" placeholder="搜索整批输出"
+        /></label>
+        <button v-if="failed >= 0" class="bad" @click="focus(failed)">
+          <LocateFixed />定位中断步骤
+        </button>
+      </div>
+      <div class="log-view" :key="detail.id + ':' + step + tab">
+        <template v-if="tab === '运行日志'">
+          <small v-if="!detail.output">日志已清理，快照仍可查看。</small>
+          <small v-else-if="!log.length">{{
+            find
+              ? "无匹配输出"
+              : step === failed
+                ? detail.message
+                : "该步骤未执行"
+          }}</small>
+          <template v-else
+            ><div v-for="a in log" class="attempt">
+              <div class="row">
+                <button @click="focus(a.step)">
+                  {{ steps[a.step].name }} · 第
+                  {{ steps[a.step].j + 1 }} 条</button
+                ><small>尝试 {{ a.number }} · {{ elapsed(a.ms) }}</small
+                ><span :class="a.result === '成功' ? 'mint' : 'bad'"
+                  >{{ a.result }}
+                  {{ a.code !== null ? " · exit=" + a.code : "" }}</span
+                ><button title="复制输出" @click="copy(a.text)">
+                  <Copy />
+                </button>
+              </div>
+              <small>{{ a.path }}</small><small v-if="a.truncated" class="warn">
+                · 长输出仅保留末尾</small
+              >
+              <pre
+                class="log-text"
+              ><template v-for="(part,i) in parts(a.text)" :key="i"><mark v-if="i%2">{{part}}</mark><template v-else>{{part}}</template></template>{{!a.text?'（无输出）':''}}</pre>
+            </div></template
+          ></template
+        >
+        <template v-else-if="tab === '执行详情'"
+          ><p>
+            {{ detail.message }} · 成功 {{ detail.done }} /
+            {{ steps.length }} 条
+          </p>
+          <small v-if="detail.job.parent"
+            >重跑来源 · {{ detail.job.parent }}</small
+          >
+          <button @click="replay(true)" class="outline">
+            从所选组开始重新预览
+          </button>
+          <button class="row" v-for="a in attempts" @click="focus(a.step)">
+            第 {{ a.step + 1 }} 条 · 尝试 {{ a.number }} · {{ a.result }} ·
+            {{ elapsed(a.ms) }} · {{ a.path }}
+          </button></template
+        >
+        <template v-else
+          ><p>{{ folder }}\{{ detail.id }}.json</p>
+          <p>输出 · {{ size(detail.bytes) }} · {{ detail.id }}.out</p>
+          <p class="warn">导出文件含明文命令及输出。分享前请检查敏感内容。</p>
+          <div class="row">
+            <button
+              class="outline"
+              :disabled="busy || !detail.output"
+              @click="remove(false)"
+            >
+              仅清理输出</button
+            ><button class="bad" :disabled="busy" @click="remove(true)">
+              删除本条历史和输出
+            </button>
+          </div></template
+        >
+      </div></template
+    >
+    <div v-else class="history-empty">
+      <History />
+      <h3>{{ runs.length ? "没有匹配的历史" : "暂无执行历史" }}</h3>
+      <p>在批量预览中勾选保存执行历史与日志，自动任务结束后会出现在这里。</p>
+    </div>
+  </section>
+</template>

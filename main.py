@@ -3,37 +3,10 @@ import os
 import tempfile
 from pathlib import Path
 from terminal_ui import CYAN, GREEN, RED, YELLOW, ask, say, menu_keys
-from runner import ROOT, confirm, execute_batch, parameter_names, parameter_labels
+from runner import ROOT, confirm, execute_batch
+from group_model import validate, parameter_names, parameter_labels
 
 DB = ROOT / "commands/groups.json"
-
-
-def validate(groups):
-    if not isinstance(groups, list):
-        raise ValueError("顶层必须为数组")
-    names = set()
-    for g in groups:
-        if not isinstance(g, dict) or set(g) - {"params"} != {"name", "commands", "cwd", "timeout"}:
-            raise ValueError("命令组字段错误，参见 README")
-        if not isinstance(g["commands"], list) or not g["commands"]:
-            raise ValueError("至少需要一条命令")
-        for s in [g["name"], g["cwd"], *g["commands"]]:
-            if not isinstance(s, str) or not s.strip() or not s.isprintable():
-                raise ValueError("请使用非空、可打印的单行文本")
-        params = g.get("params", {})
-        if not isinstance(params, dict) or not set(params).issubset(parameter_names(g["commands"])):
-            raise ValueError("params 必须是对象，键应对应命令中的 $BE_PARAM_参数名")
-        for value in params.values():
-            if not isinstance(value, str) or not value.strip() or not value.isprintable():
-                raise ValueError("参数默认值必须是非空的单行字符串")
-        if not g["cwd"].startswith(("/", "~/")) and g["cwd"] != "~":
-            raise ValueError("请输入绝对路径或 ~/ 路径")
-        if type(g["timeout"]) is not int or not 1 <= g["timeout"] <= 86400:
-            raise ValueError("超时应为 1 到 86400 秒")
-        if g["name"] in names:
-            raise ValueError("重名：" + g["name"])
-        names.add(g["name"])
-    return groups
 
 
 def load(path):
@@ -66,10 +39,14 @@ def edit(old=None):
     result = dict(name=field("名称", "name"), cwd=field("工作目录", "cwd"),
                   timeout=int(field("每条超时秒数", "timeout")))
     cmds = old["commands"].copy()
+    flags = [i in old.get("disabled",[]) for i in range(len(cmds))]
+    notes = old.get("notes", [""]*len(cmds)).copy()
+    if "mode" in old:
+        result["mode"] = old["mode"]
     defaults = old.get("params", {}).copy()
     while True:
         for i, c in enumerate(cmds, 1):
-            say(CYAN, i, c)
+            say(CYAN, i, "[禁用]" if flags[i-1] else "", c)
         names = parameter_labels(cmds)
         if names:
             say(YELLOW, "参数：", "  ".join(
@@ -94,6 +71,12 @@ def edit(old=None):
             if used:
                 result["params"] = used
             result["commands"] = cmds
+            if any(flags):
+                result["disabled"] = [i for i,f in enumerate(flags) if f]
+            if any(notes):
+                result["notes"] = notes
+            if old.get("integers"):
+                result["integers"] = [k for k in old["integers"] if k in names]
             return validate([result])[0]
         if not action:
             while True:
@@ -101,15 +84,20 @@ def edit(old=None):
                 if not line.strip():
                     break
                 cmds.append(line)
+                flags.append(False)
+                notes.append("")
         elif action in ("e", "d", "m"):
             i = index(cmds)
             if action == "e":
                 cmds[i] = ask("新命令 $ ") or cmds[i]
             elif action == "d":
                 cmds.pop(i)
+                flags.pop(i)
+                notes.pop(i)
             else:
                 j = index(cmds, "目标位置：")
-                cmds.insert(j, cmds.pop(i))
+                for items in (cmds, flags, notes):
+                    items.insert(j, items.pop(i))
 
 
 def show(groups, query=""):

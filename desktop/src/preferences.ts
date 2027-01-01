@@ -1,0 +1,51 @@
+import { reactive, watchEffect } from "vue";
+export const defaults = {
+  auto: true,
+  cwd: "~",
+  contrast: false,
+  font: 15,
+  blink: true,
+  scroll: 10000,
+  timeout: 60,
+  expanded: false,
+  record: true,
+  settings: true,
+  bottom: true,
+};
+export type Prefs = typeof defaults;
+export function valid(p: Prefs) {
+  const range = (v: number, a: number, b: number) =>
+    Number.isInteger(v) && v >= a && v <= b;
+  return (
+    Object.keys(defaults).every(
+      (k) => typeof p[k as keyof Prefs] === typeof defaults[k as keyof Prefs],
+    ) &&
+    /^(~$|~?\/)/.test(p.cwd) &&
+    !/[\p{C}]/u.test(p.cwd) &&
+    range(p.font, 10, 30) &&
+    range(p.scroll, 100, 50000) &&
+    range(p.timeout, 1, 86400)
+  );
+}
+const key = "bashexecutor.settings.v1";
+export function read() {
+  try {
+    const data = JSON.parse(localStorage.getItem(key) || "{}");
+    const value = {
+      ...defaults,
+      auto: localStorage.getItem("auto") !== "false",
+      ...data,
+    };
+    if (valid(value)) return value;
+  } catch {}
+  return { ...defaults };
+}
+export const prefs = reactive<Prefs>(read());
+export function apply(p: Prefs) {
+  if (!valid(p)) throw Error("请检查目录格式、字号、回滚行数和超时范围");
+  localStorage.setItem(key, JSON.stringify(p));
+  Object.assign(prefs, p);
+}
+watchEffect(() =>
+  document.documentElement.classList.toggle("contrast", prefs.contrast),
+);
