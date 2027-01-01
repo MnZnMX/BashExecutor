@@ -169,7 +169,7 @@ if (prefs.auto) add();
 
 <template>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α7</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α8</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
     <div

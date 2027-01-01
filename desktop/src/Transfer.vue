@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, ArrowRightLeft, ArchiveRestore } from "lucide-vue-next";
-import { type Group, folders, inside, modes } from "./groups";
+import { decodeLibrary, type Group, folders, inside, modes } from "./groups";
 import { plan, merge, unpack, pack, same, type Row } from "./transfer";
 const props = defineProps<{
   groups: Group[];
@@ -14,7 +14,7 @@ const props = defineProps<{
   loaded: boolean;
 }>();
 const emit = defineEmits<{
-  save: [list: Group[], restore: boolean];
+  save: [list: Group[], restore: boolean, paths: string[]];
   cancel: [];
   switch: [mode: string];
 }>();
@@ -29,6 +29,22 @@ const input = ref<HTMLInputElement>(),
   only = ref(false);
 const selected = ref(
   (props.chosen.length ? props.chosen : props.groups).map((g) => g.name),
+);
+const emptyLeaves = props.dirs.filter(
+  (d) =>
+    !props.groups.some((g) => g.folder === d) &&
+    !props.dirs.some((child) => child.startsWith(d + "/")),
+);
+const chosenDirs = ref<string[]>(props.chosen.length ? [] : [...emptyLeaves]);
+const sourceDirs = ref<string[]>([]);
+const importedDirs = computed(() =>
+  sourceDirs.value.map((d) => (target.value ? target.value + "/" + d : d)),
+);
+const preserve = computed(() => structure.value && !legacy.value);
+const allSelected = computed(
+  () =>
+    selected.value.length === props.groups.length &&
+    (!preserve.value || chosenDirs.value.length === emptyLeaves.length),
 );
 const personal = ref(false),
   structure = ref(true),
@@ -49,7 +65,7 @@ const pending = computed(
   () => rows.value.filter((r) => r.action !== "skip").length,
 );
 const scopes = computed(() =>
-  ["", ...folders(props.groups)]
+  ["", ...props.dirs]
     .map((path) => ({
       path,
       items: props.groups.filter(
@@ -61,12 +77,31 @@ const scopes = computed(() =>
             .includes(query.value.toLowerCase()),
       ),
     }))
-    .filter((x) => x.items.length || (x.path && !query.value)),
+    .filter(
+      (x) =>
+        x.items.length ||
+        (x.path && x.path.toLowerCase().includes(query.value.toLowerCase())),
+    ),
 );
 function members(path: string) {
   return props.groups.filter((g) => !path || inside(g.folder || "", path));
 }
-function toggle(list: Group[], on: boolean) {
+function marks(path: string) {
+  const states = members(path).map((g) => selected.value.includes(g.name));
+  if (preserve.value)
+    for (const d of emptyLeaves)
+      if (inside(d, path)) states.push(chosenDirs.value.includes(d));
+  return {
+    all: !!states.length && states.every(Boolean),
+    some: states.some(Boolean),
+    disabled: !states.length,
+  };
+}
+function toggle(list: Group[], on: boolean, path = "") {
+  const paths = emptyLeaves.filter((d) => !path || inside(d, path));
+  chosenDirs.value = on
+    ? [...new Set([...chosenDirs.value, ...paths])]
+    : chosenDirs.value.filter((d) => !paths.includes(d));
   const names = new Set(list.map((g) => g.name));
   selected.value = on
     ? [...new Set([...selected.value, ...names])]
@@ -82,6 +117,7 @@ const exportData = computed(() => {
           structure.value,
           notes.value,
           legacy.value,
+          chosenDirs.value,
         ),
         null,
         2,
@@ -97,9 +133,7 @@ async function download() {
   if (!text) return;
   const name =
     "BashExecutor-" + (personal.value ? "migration" : "share") + ".json";
-  type Picker = (opts: {
-    suggestedName: string;
-  }) => Promise<{
+  type Picker = (opts: { suggestedName: string }) => Promise<{
     name: string;
     createWritable: () => Promise<{
       write: (data: string) => Promise<void>;
@@ -158,7 +192,11 @@ async function loadFile() {
     const data = await f.text();
     if (request !== ticket) return;
     incoming.value = unpack(data);
-    if (!incoming.value.length) throw Error("空文件");
+    sourceDirs.value = decodeLibrary(data).paths.filter(
+      (d) => !incoming.value.some((g) => inside(g.folder || "", d)),
+    );
+    if (!incoming.value.length && !sourceDirs.value.length)
+      throw Error("空文件");
     compare();
     ready.value = true;
   } catch (e) {
@@ -174,6 +212,7 @@ async function readVersion() {
     const raw = await invoke<string>("read_backup", { key: id });
     if (id !== key.value) return;
     incoming.value = unpack(raw);
+    sourceDirs.value = decodeLibrary(raw).paths;
     compare();
     ready.value = true;
   } catch (e) {
@@ -220,7 +259,7 @@ function apply() {
     )
       return;
     issue.value = "";
-    emit("save", next, restore.value);
+    emit("save", next, restore.value, importedDirs.value);
   } catch (e) {
     issue.value = String(e);
   }
@@ -276,8 +315,8 @@ const diff = computed(() => {
         <div class="stack">
           <h3>
             选择命令组
-            <button @click="toggle(groups, selected.length !== groups.length)">
-              {{ selected.length === groups.length ? "全不选" : "全选" }}
+            <button @click="toggle(groups, !allSelected)">
+              {{ allSelected ? "全不选" : "全选" }}
             </button>
           </h3>
           <input placeholder="搜索名称、命令或文件夹" v-model="query" />
@@ -286,19 +325,16 @@ const diff = computed(() => {
               <label class="option strip" v-if="scope.path"
                 ><input
                   type="checkbox"
-                  :checked="
-                    members(scope.path).every((g) => selected.includes(g.name))
-                  "
+                  :checked="marks(scope.path).all"
+                  :disabled="marks(scope.path).disabled"
                   :indeterminate="
-                    members(scope.path).some((g) =>
-                      selected.includes(g.name),
-                    ) &&
-                    !members(scope.path).every((g) => selected.includes(g.name))
+                    marks(scope.path).some && !marks(scope.path).all
                   "
                   @change="
                     toggle(
                       members(scope.path),
                       ($event.target as HTMLInputElement).checked,
+                      scope.path,
                     )
                   "
                 />{{ scope.path }}（含子目录）</label
@@ -441,11 +477,28 @@ const diff = computed(() => {
         </div>
       </div>
     </template>
+    <small
+      v-if="ready && mode !== '导出' && importedDirs.length"
+      class="dir-summary"
+      >{{ restore ? "恢复目录" : "同时导入空目录" }} ·
+      {{ importedDirs.join("、") }}</small
+    >
+    <small
+      v-if="ready && restore && dirs.some((d) => !importedDirs.includes(d))"
+      class="warn dir-summary"
+      >恢复后移除目录 ·
+      {{ dirs.filter((d) => !importedDirs.includes(d)).join("、") }}</small
+    >
     <div v-if="issue || error" class="bad">{{ issue || error }}</div>
     <div class="row actions">
       <small class="spacer">{{
         mode === "导出"
-          ? "已选 " + selected.length + " 组"
+          ? "已选 " +
+            selected.length +
+            " 组" +
+            (preserve && chosenDirs.length
+              ? " · 空目录 " + chosenDirs.length + " 个"
+              : "")
           : ready
             ? restore
               ? "完整恢复 " + incoming.length + " 组 · 将先备份当前文件"
@@ -462,7 +515,10 @@ const diff = computed(() => {
       <button
         v-if="mode === '导出'"
         class="primary"
-        :disabled="!selected.length || !!exportData.error"
+        :disabled="
+          (!selected.length && (!preserve || !chosenDirs.length)) ||
+          !!exportData.error
+        "
         @click="download"
       >
         保存 JSON
@@ -470,7 +526,9 @@ const diff = computed(() => {
       <button
         v-else
         class="primary"
-        :disabled="!ready || busy || (!restore && !pending)"
+        :disabled="
+          !ready || busy || (!restore && !pending && !importedDirs.length)
+        "
         @click="apply"
       >
         {{ restore ? "恢复此备份" : "确认导入" }}

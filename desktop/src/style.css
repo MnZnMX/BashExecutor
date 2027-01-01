@@ -1223,7 +1223,7 @@ aside > h2 {
   min-width: 76px;
 }
 .branch {
-  padding: 5px 0;
+  padding: 1px 0;
 }
 .branch svg {
   vertical-align: middle;
@@ -1249,4 +1249,40 @@ aside > h2 {
   .live-library .tools {
     flex-wrap: wrap;
   }
+}
+
+.menu-back {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+.context-list {
+  position: absolute;
+  min-width: 180px;
+  background: #252e36;
+  border: 1px solid #495865;
+  padding: 5px;
+  border-radius: 8px;
+  box-shadow: 0 9px 28px #0007;
+  max-height: 96vh;
+  overflow: auto;
+}
+.context-list button {
+  width: 100%;
+  padding: 8px 14px;
+}
+.context-list button:focus-visible,
+.context-list button:hover {
+  background: #36504c;
+}
+.contrast .context-list {
+  background: #101419;
+}
+
+.dir-summary {
+  max-height: 75px;
+  overflow: auto;
+}
+.cleanup {
+  padding: 18px 0;
 }

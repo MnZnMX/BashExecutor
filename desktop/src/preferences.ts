@@ -1,6 +1,9 @@
 import { reactive, watchEffect } from "vue";
 export const defaults = {
   auto: true,
+  cleanup: false,
+  keepCount: 50,
+  keepDays: 30,
   cwd: "~",
   contrast: false,
   font: 15,
@@ -22,6 +25,8 @@ export function valid(p: Prefs) {
     ) &&
     /^(~$|~?\/)/.test(p.cwd) &&
     !/[\p{C}]/u.test(p.cwd) &&
+    range(p.keepCount, 1, 1000) &&
+    range(p.keepDays, 1, 3650) &&
     range(p.font, 10, 30) &&
     range(p.scroll, 100, 50000) &&
     range(p.timeout, 1, 86400)
@@ -42,7 +47,7 @@ export function read() {
 }
 export const prefs = reactive<Prefs>(read());
 export function apply(p: Prefs) {
-  if (!valid(p)) throw Error("请检查目录格式、字号、回滚行数和超时范围");
+  if (!valid(p)) throw Error("请检查目录、字号、回滚、超时和备份范围");
   localStorage.setItem(key, JSON.stringify(p));
   Object.assign(prefs, p);
 }

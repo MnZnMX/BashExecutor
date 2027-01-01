@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, reactive } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { ArchiveRestore } from "lucide-vue-next";
+import { ref, computed, reactive, watch } from "vue";
 import {
   Search,
   Settings,
@@ -10,8 +12,22 @@ import {
   History,
 } from "lucide-vue-next";
 import { prefs, defaults, apply, type Prefs } from "./preferences";
-const tabs = ["常规与启动", "外观与主题", "终端", "命令与参数", "历史与日志"];
-const icons = [SlidersHorizontal, Palette, SquareTerminal, Play, History];
+const tabs = [
+  "常规与启动",
+  "外观与主题",
+  "终端",
+  "命令与参数",
+  "历史与日志",
+  "数据与备份",
+];
+const icons = [
+  SlidersHorizontal,
+  Palette,
+  SquareTerminal,
+  Play,
+  History,
+  ArchiveRestore,
+];
 const fields: {
   key: keyof Prefs;
   tab: number;
@@ -87,6 +103,28 @@ const fields: {
     name: "默认保存执行历史与日志",
     help: "新批次预览中仍可单独切换。命令、参数、输出以明文保存到 logs/desktop，已确认的队列不受影响。",
   },
+  {
+    key: "cleanup",
+    tab: 5,
+    name: "自动清理旧备份",
+    help: "桌面版成功覆盖命令库后检查。超出数量或超过天数即清理，始终保留最新一份。不会清理日志和 .bak。",
+  },
+  {
+    key: "keepCount",
+    tab: 5,
+    name: "最多保留份数",
+    help: "保留最近的 1–1000 份，仍受天数限制",
+    min: 1,
+    max: 1000,
+  },
+  {
+    key: "keepDays",
+    tab: 5,
+    name: "保留天数",
+    help: "1–3650 天，按备份生成时间计算",
+    min: 1,
+    max: 3650,
+  },
 ];
 const draft = reactive({ ...prefs }),
   page = ref(0),
@@ -116,6 +154,44 @@ function save() {
     note.value = "设置已应用";
   } catch (e) {
     note.value = String(e);
+  }
+}
+const candidates = ref<string[]>(),
+  working = ref(false);
+watch(
+  () => [draft.keepCount, draft.keepDays],
+  () => (candidates.value = undefined),
+);
+async function cleanup(execute = false) {
+  const expected = candidates.value;
+  if (
+    execute &&
+    (!expected?.length ||
+      !confirm(
+        "永久删除预览中的 " + expected.length + " 份备份？此操作无法撤销。",
+      ))
+  )
+    return;
+  working.value = true;
+  const limit = draft.keepCount,
+    days = draft.keepDays;
+  try {
+    const result = await invoke<string[]>("backup_cleanup", {
+      limit,
+      days,
+      execute,
+      expected: execute ? expected : null,
+    });
+    if (limit === draft.keepCount && days === draft.keepDays)
+      candidates.value = execute ? undefined : result;
+    note.value = execute
+      ? "已清理 " + result.length + " 份备份"
+      : "预览使用当前表单中的限制";
+  } catch (e) {
+    note.value = String(e);
+    candidates.value = undefined;
+  } finally {
+    working.value = false;
   }
 }
 </script>
@@ -169,6 +245,28 @@ function save() {
         />
         <input v-else v-model="draft.cwd" :aria-label="f.name" />
       </label>
+      <div v-if="visible.some((f) => f.tab === 5)" class="cleanup">
+        <button class="outline" :disabled="working" @click="cleanup(false)">
+          预览清理范围
+        </button>
+        <template v-if="candidates"
+          ><p>预计删除 {{ candidates.length }} 份 · commands/backups/</p>
+          <button
+            v-if="candidates.length"
+            class="bad"
+            :disabled="working"
+            @click="cleanup(true)"
+          >
+            立即清理这些备份
+          </button>
+          <div v-for="id in candidates" :key="id">
+            <small
+              >{{ new Date(Number(id) / 1e6).toLocaleString("zh-CN") }} ·
+              {{ id }}.json</small
+            >
+          </div></template
+        >
+      </div>
     </div>
     <div class="row actions">
       <span class="warn spacer">{{

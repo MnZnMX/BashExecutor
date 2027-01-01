@@ -613,3 +613,83 @@ test("导出文件与预览一致，写入后关闭文件", async () => {
     vi.unstubAllGlobals();
   }
 });
+
+test("右键区分空白和组，旧目录在首次保存后迁移", async () => {
+  localStorage.setItem("be.folders", JSON.stringify(["资料/空"]));
+  const w = await screen();
+  await w.get(".library").trigger("contextmenu");
+  expect(w.get(".context-list").text()).toContain("展开全部");
+  await w.get(".menu-back").trigger("keydown", { key: "Escape" });
+  await w.get(".entry").trigger("contextmenu");
+  expect(w.get(".context-list").text()).toContain("预览并运行");
+  await w.get(".menu-back").trigger("keydown", { key: "Escape" });
+  await w.get(".branch").trigger("contextmenu");
+  await w
+    .findAll("[role=menuitem]")
+    .find((b) => b.text() === "新建子文件夹")!
+    .trigger("click");
+  await w.get(".shade input").setValue("资料/文档");
+  await w.get(".shade .primary").trigger("click");
+  await flushPromises();
+  expect(JSON.parse(raw).folders).toEqual(
+    expect.arrayContaining(["资料/空", "资料/文档"]),
+  );
+  expect(localStorage.getItem("be.folders")).toBeNull();
+});
+test("只有空目录也能导入并重新导出", async () => {
+  raw = "[]";
+  const w = await screen();
+  const click = (s: string) =>
+    w
+      .findAll("button")
+      .find((b) => b.text() === s)!
+      .trigger("click");
+  await click("导入");
+  const file = w.get("input[type=file]");
+  Object.defineProperty(file.element, "files", {
+    value: [
+      {
+        text: async () =>
+          JSON.stringify({ version: 2, groups: [], folders: ["开发/空"] }),
+      },
+    ],
+  });
+  await file.trigger("change");
+  await flushPromises();
+  await w.get(".actions .primary").trigger("click");
+  await flushPromises();
+  expect(JSON.parse(raw).folders).toContain("开发/空");
+  await click("导出");
+  expect(JSON.parse(w.get(".transfer pre").text()).folders).toContain(
+    "开发/空",
+  );
+});
+
+import Preferences from "./src/Preferences.vue";
+test("清理默认关闭，限制改变后旧预览失效", async () => {
+  expect(defaults.cleanup).toBe(false);
+  expect(() => apply({ ...defaults, keepCount: 0 })).toThrow();
+  expect(() => apply({ ...defaults, keepDays: 3651 })).toThrow();
+  const w = mount(Preferences, { global: { stubs: { teleport: true } } });
+  await w
+    .findAll("button")
+    .find((b) => b.text() === "数据与备份")!
+    .trigger("click");
+  vi.mocked(invoke).mockResolvedValueOnce(["1800000000000000000"]);
+  await w.get(".cleanup button").trigger("click");
+  await flushPromises();
+  expect(w.get(".cleanup").text()).toContain("预计删除 1 份");
+  await w.get(".pref-list input[type=number]").setValue(33);
+  expect(w.find(".cleanup .bad").exists()).toBe(false);
+});
+
+test("CLI 已升级为 v2 时仍合并本机旧目录", async () => {
+  localStorage.setItem("be.folders", JSON.stringify(["旧目录"]));
+  raw = JSON.stringify({ version: 2, groups: [], folders: ["新目录"] });
+  try {
+    const w = await screen();
+    expect(w.findAll(".branch")).toHaveLength(2);
+  } finally {
+    localStorage.removeItem("be.folders");
+  }
+});

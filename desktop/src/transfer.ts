@@ -1,9 +1,20 @@
-import { validate, unique, clone, checkFolder, type Group } from "./groups";
+import {
+  validate,
+  unique,
+  clone,
+  folders,
+  checkFolder,
+  type Group,
+} from "./groups";
 export type Action = "skip" | "copy" | "replace" | "add";
 export function unpack(raw: string) {
   const data = JSON.parse(raw.replace(/^\uFEFF/, ""));
   if (!Array.isArray(data) && data?.version !== 2)
     throw Error("无法识别的文件版本");
+  if (data.folders !== undefined) {
+    if (!Array.isArray(data.folders)) throw Error("文件夹列表无效");
+    data.folders.forEach(checkFolder);
+  }
   const list = Array.isArray(data) ? data : data.groups;
   if (!Array.isArray(list)) throw Error("缺少命令组数组");
   list.forEach((g, i) => {
@@ -79,6 +90,7 @@ export function pack(
   structure: boolean,
   notes: boolean,
   legacy: boolean,
+  paths: string[] = [],
 ) {
   const groups = clone(list);
   for (const g of groups) {
@@ -116,5 +128,7 @@ export function pack(
       delete g.integers;
     }
   }
-  return legacy ? groups : { version: 2, groups };
+  return legacy
+    ? groups
+    : { version: 2, groups, folders: structure ? folders(groups, paths) : [] };
 }

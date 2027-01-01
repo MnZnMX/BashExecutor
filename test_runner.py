@@ -35,6 +35,14 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.execute(dict(g, disabled=[0,1,2]))
 
+    def test_empty_directories(self):
+        folders = ["开发", "开发/子目录"]
+        main.save([], folders)
+        main.save([self.g])
+        self.assertEqual(main.library(main.DB), ([self.g], folders))
+        backup = next((main.DB.parent/"backups").glob("*.json"))
+        self.assertEqual(main.library(backup), ([], folders))
+
     def test_folder_backup(self):
         g = dict(self.g, folder="开发/环境", id="local")
         main.save([g])

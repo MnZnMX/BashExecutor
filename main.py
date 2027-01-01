@@ -11,12 +11,31 @@ from group_model import validate, parameter_names, parameter_labels
 DB = ROOT / "commands/groups.json"
 
 
+def library(path):
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if isinstance(data, list):
+        return validate(data), []
+    if not isinstance(data, dict) or data.get("version") != 2:
+        raise ValueError("无法识别的命令库版本")
+    paths = data.get("folders", [])
+    if not isinstance(paths, list):
+        raise ValueError("文件夹列表无效")
+    for item in paths:
+        if not isinstance(item, str) or not item.isprintable() or "\\" in item or any(p in ("", ".", "..") or p.strip()!=p for p in item.split("/")):
+            raise ValueError("文件夹路径无效")
+    return validate(data.get("groups")), paths
+
+
 def load(path):
-    return validate(json.loads(path.read_text(encoding="utf-8-sig")))
+    return library(path)[0]
 
 
-def save(groups):
-    data = json.dumps(validate(groups), ensure_ascii=False, indent=2)
+def save(groups, folders=None):
+    validate(groups)
+    if folders is None:
+        folders = library(DB)[1] if DB.exists() else []
+    paths = sorted(set(folders) | {g["folder"] for g in groups if "folder" in g})
+    data = json.dumps(dict(version=2, groups=groups, folders=paths) if paths else groups, ensure_ascii=False, indent=2)
     DB.parent.mkdir(exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=DB.parent, delete=False) as f:
         tmp = Path(f.name)
@@ -127,7 +146,7 @@ def transfer_path():
 
 
 def menu():
-    groups = load(DB) if DB.exists() else []
+    groups, folders = library(DB) if DB.exists() else ([], [])
     say(CYAN, "\n━━ Bash 命令组 ━━", os.environ.get("WSL_DISTRO_NAME", "Linux"), "· 当前目录", Path.cwd())
     show(groups)
     print(menu_keys("数字 执行（多个编号用空格分隔） | v 查看 | a 新增 | e 修改 | d 删除 | c 复制 | m 移动 | o 按名称排序"))
@@ -153,11 +172,12 @@ def menu():
             raise ValueError("编号越界")
         selected = validate([groups[int(v)-1] for v in ids] if ids else groups)
         with transfer_path().open("x", encoding="utf8") as f:
-            json.dump(selected, f, ensure_ascii=False, indent=2)
+            json.dump(dict(version=2, groups=selected, folders=folders) if folders and not ids else selected, f, ensure_ascii=False, indent=2)
         say(GREEN, "导出成功")
         return
     if key == "i":
-        incoming = load(transfer_path())
+        incoming, incoming_dirs = library(transfer_path())
+        folders.extend(incoming_dirs)
         show(incoming)
         for g in incoming:
             while any(item["name"] == g["name"] for item in groups):
@@ -199,7 +219,7 @@ def menu():
             groups[i] = new
     else:
         return
-    save(groups)
+    save(groups, folders)
     say(GREEN, "已保存")
 
 

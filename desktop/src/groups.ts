@@ -196,8 +196,23 @@ export function validate(list: Group[]) {
   }
   return list;
 }
-export const parse = (s: string) =>
-  validate(JSON.parse(s.replace(/^\uFEFF/, "")));
+export const parse = (s: string) => decodeLibrary(s).groups;
+export function decodeLibrary(s: string) {
+  const data = JSON.parse(s.replace(/^\uFEFF/, ""));
+  const old = Array.isArray(data);
+  if (!old && data?.version !== 2) throw Error("无法识别的文件版本");
+  const paths = old ? [] : (data.folders ?? []);
+  if (!Array.isArray(paths)) throw Error("文件夹格式无效");
+  paths.forEach(checkFolder);
+  const groups = validate(old ? data : data.groups);
+  return { groups, paths: folders(groups, paths), old };
+}
+export function libraryData(list: Group[], paths: string[]) {
+  const dirs = folders(list, paths);
+  dirs.forEach(checkFolder);
+  validate(list);
+  return dirs.length ? { version: 2, groups: list, folders: dirs } : list;
+}
 export function unique(name: string, list: Group[]) {
   let n = 2,
     candidate = name;

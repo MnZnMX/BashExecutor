@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, nextTick } from "vue";
+import { computed, ref, nextTick, onBeforeUnmount } from "vue";
 import Transfer from "./Transfer.vue";
 import { folders, checkFolder, inside } from "./groups";
 import {
@@ -10,6 +10,7 @@ import {
   ArrowRightLeft,
 } from "lucide-vue-next";
 import Preferences from "./Preferences.vue";
+import { decodeLibrary, libraryData } from "./groups";
 import { prefs } from "./preferences";
 import { Settings } from "lucide-vue-next";
 import HistoryPage from "./HistoryPage.vue";
@@ -81,11 +82,15 @@ const chosen = computed(() =>
 );
 const modal = ref<"delete" | "folder" | "">("");
 const extra = ref<string[]>([]);
-try {
-  const stored = JSON.parse(localStorage.getItem("be.folders") || "[]");
-  stored.forEach(checkFolder);
-  extra.value = stored;
-} catch {}
+function legacyFolders(): string[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem("be.folders") || "[]");
+    stored.forEach(checkFolder);
+    return stored;
+  } catch {
+    return [];
+  }
+}
 const dirs = computed(() => folders(groups.value, extra.value));
 const collapsed = ref(new Set<string>());
 const tree = computed(() =>
@@ -93,7 +98,9 @@ const tree = computed(() =>
     .filter((path) => {
       if (query.value)
         return (
-          !path || filtered.value.some((g) => inside(g.folder || "", path))
+          !path ||
+          path.toLowerCase().includes(query.value.toLowerCase()) ||
+          filtered.value.some((g) => inside(g.folder || "", path))
         );
       return ![...collapsed.value].some((c) => path.startsWith(c + "/"));
     })
@@ -160,16 +167,19 @@ async function updateFolder() {
       )
     )
       throw Error("请先保存或关闭待移动组的编辑草稿");
-    if (next.some((g, i) => g !== groups.value[i]) && !(await save(next)))
-      return;
+
     const retained =
       op === "移动命令组"
         ? previousDirs
         : old
           ? previousDirs.map(rewrite)
           : previousDirs;
-    extra.value = [...new Set([...retained, path].filter(Boolean))];
-    localStorage.setItem("be.folders", JSON.stringify(extra.value));
+    if (
+      !(await save(next, false, [
+        ...new Set([...retained, path].filter(Boolean)),
+      ]))
+    )
+      return;
     collapsed.value.clear();
     modal.value = "";
   } catch (e) {
@@ -187,7 +197,7 @@ function closeTransfer() {
   mode.value = "";
   if (activePage.value === -3) terminal();
 }
-async function applyTransfer(next: Group[], restore: boolean) {
+async function applyTransfer(next: Group[], restore: boolean, paths: string[]) {
   if (
     pages.value.some(
       (p) =>
@@ -203,7 +213,7 @@ async function applyTransfer(next: Group[], restore: boolean) {
     error.value = "正在编辑即将被替换的命令组，请先保存或关闭该草稿";
     return;
   }
-  if (await save(next, restore)) {
+  if (await save(next, restore, restore ? paths : [...dirs.value, ...paths])) {
     closeTransfer();
     selected.value = [];
     collapsed.value.clear();
@@ -300,7 +310,11 @@ async function reload() {
     const raw = await invoke<string>("read_groups");
     revision = raw;
     generation.value++;
-    groups.value = raw ? parse(raw) : examples;
+    const data = raw
+      ? decodeLibrary(raw)
+      : { groups: examples, paths: [], old: true };
+    groups.value = data.groups;
+    extra.value = [...new Set([...legacyFolders(), ...data.paths])];
     selected.value = [];
     loaded.value = true;
     notice.value = raw ? "" : "未找到个人配置，显示示例。首次保存将创建文件。";
@@ -313,16 +327,19 @@ async function reload() {
   }
 }
 void reload();
-async function save(next: Group[], restore = false) {
+async function save(next: Group[], restore = false, paths = dirs.value) {
   if (busy.value || (!loaded.value && !restore)) return;
   try {
     busy.value = true;
     const previous = revision;
     revision = await invoke<string>("save_groups", {
       previous,
-      groups: validate(next),
+      groups: libraryData(next, paths),
     });
-    groups.value = parse(revision);
+    const data = decodeLibrary(revision);
+    groups.value = data.groups;
+    extra.value = data.paths;
+    localStorage.removeItem("be.folders");
     loaded.value = true;
     generation.value++;
     for (const p of [...pages.value]) {
@@ -341,6 +358,19 @@ async function save(next: Group[], restore = false) {
     );
     modal.value = "";
     notice.value = "已保存到 commands/groups.json";
+    if (prefs.cleanup && previous) {
+      try {
+        const deleted = await invoke<string[]>("backup_cleanup", {
+          limit: prefs.keepCount,
+          days: prefs.keepDays,
+          execute: true,
+        });
+        if (deleted.length)
+          notice.value += " · 清理 " + deleted.length + " 份备份";
+      } catch (e) {
+        notice.value = "已保存，备份清理失败：" + String(e);
+      }
+    }
     error.value = "";
     return true;
   } catch (e) {
@@ -431,6 +461,113 @@ function launch(p: Page, job: Job, target: number, queue: boolean) {
   closePage(p.id);
   selected.value = [];
 }
+const popup = ref<{ x: number; y: number; items: [string, () => void][] }>();
+const menuEl = ref<HTMLElement>();
+function navigate(e: KeyboardEvent) {
+  const items = Array.from(menuEl.value?.querySelectorAll("button") ?? []);
+  if (!items.length) return;
+  const index = items.indexOf(e.target as HTMLButtonElement);
+  const end = items.length - 1;
+  const next: Record<string, number> = {
+    Home: 0,
+    End: end,
+    ArrowUp: index > 0 ? index - 1 : end,
+    ArrowDown: index < end ? index + 1 : 0,
+  };
+  if (Object.hasOwn(next, e.key)) {
+    e.preventDefault();
+    items[next[e.key]].focus();
+  }
+}
+function dismiss() {
+  popup.value = undefined;
+}
+function context(e: MouseEvent, path = "", g?: Group) {
+  if (!loaded.value || busy.value) return;
+  const actions: [string, () => void][] = [];
+  if (g) {
+    actions.push(
+      ["预览并运行", () => showPreview([g])],
+      ["编辑命令组", () => edit(g)],
+      ["复制命令组", () => edit(g, true)],
+      ["移动到文件夹", () => folderDialog("移动命令组", path, [g.name])],
+      [
+        selected.value.includes(g.name) ? "取消选择" : "加入选择",
+        () => {
+          selected.value = selected.value.includes(g.name)
+            ? selected.value.filter((n) => n !== g.name)
+            : [...selected.value, g.name];
+        },
+      ],
+      [
+        "删除命令组",
+        () => {
+          original.value = g.name;
+          error.value = "";
+          modal.value = "delete";
+        },
+      ],
+    );
+  } else {
+    actions.push(
+      [
+        "新建命令组",
+        () =>
+          path
+            ? open(
+                [
+                  {
+                    ...blank(),
+                    timeout: prefs.timeout,
+                    mode: "inherit",
+                    folder: path,
+                  },
+                ],
+                false,
+              )
+            : edit(),
+      ],
+      [
+        path ? "新建子文件夹" : "新建文件夹",
+        () => folderDialog("新建文件夹", path ? path + "/" : ""),
+      ],
+    );
+    if (path) {
+      const names = groups.value
+        .filter((x) => inside(x.folder || "", path))
+        .map((x) => x.name);
+      if (names.length)
+        actions.push([
+          "选择文件夹内全部组",
+          () => {
+            selected.value = [...new Set([...selected.value, ...names])];
+          },
+        ]);
+      actions.push(
+        ["重命名文件夹", () => folderDialog("重命名文件夹", path)],
+        ["删除文件夹", () => folderDialog("删除文件夹", path)],
+      );
+    } else
+      actions.push(
+        ["展开全部", () => collapsed.value.clear()],
+        ["折叠全部", () => (collapsed.value = new Set(dirs.value))],
+        ["清空选择", () => (selected.value = [])],
+        ["导入命令组", () => transfer("导入")],
+        ["刷新命令库", reload],
+      );
+  }
+  popup.value = { x: e.clientX, y: e.clientY, items: actions };
+  nextTick(() => {
+    const el = menuEl.value,
+      p = popup.value;
+    if (!el || !p) return;
+    p.x = Math.max(4, Math.min(p.x, window.innerWidth - el.offsetWidth - 6));
+    p.y = Math.max(4, Math.min(p.y, window.innerHeight - el.offsetHeight - 6));
+    el.querySelector("button")?.focus({ preventScroll: true });
+  });
+}
+window.addEventListener("blur", dismiss);
+onBeforeUnmount(() => window.removeEventListener("blur", dismiss));
 </script>
 
 <template>
@@ -472,11 +609,12 @@ function launch(p: Page, job: Job, target: number, queue: boolean) {
       <FolderInput />移动 {{ chosen.length }}
     </button>
   </div>
-  <div class="library">
+  <div class="library" @contextmenu.prevent="context($event)">
     <template v-for="node in tree" :key="node.path">
       <div
         v-if="node.path"
         class="row tools branch"
+        @contextmenu.stop.prevent="context($event, node.path)"
         :style="{
           paddingLeft: Math.min(3, node.path.split('/').length - 1) * 10 + 'px',
         }"
@@ -529,6 +667,7 @@ function launch(p: Page, job: Job, target: number, queue: boolean) {
           v-for="g in node.items"
           :key="g.name"
           class="entry"
+          @contextmenu.stop.prevent="context($event, g.folder, g)"
           :class="{ chosen: selected.includes(g.name) }"
         >
           <div class="row">
@@ -586,7 +725,10 @@ function launch(p: Page, job: Job, target: number, queue: boolean) {
     <button :disabled="!loaded" @click="transfer('导入')">
       <Upload />导入
     </button>
-    <button :disabled="!groups.length" @click="transfer('导出')">
+    <button
+      :disabled="!groups.length && !dirs.length"
+      @click="transfer('导出')"
+    >
       <Download />导出
     </button>
     <button @click="transfer('备份恢复')"><ArchiveRestore />恢复</button>
@@ -709,6 +851,35 @@ function launch(p: Page, job: Job, target: number, queue: boolean) {
     </template>
   </Teleport>
   <Teleport to="body">
+    <div
+      v-if="popup"
+      class="menu-back"
+      @pointerdown.self="dismiss"
+      @contextmenu.prevent="dismiss"
+      @keydown.esc="dismiss"
+    >
+      <div
+        ref="menuEl"
+        class="context-list"
+        role="menu"
+        @keydown="navigate"
+        :style="{ left: popup.x + 'px', top: popup.y + 'px' }"
+      >
+        <button
+          v-for="[label, act] in popup.items"
+          role="menuitem"
+          tabindex="-1"
+          :key="label"
+          :class="{ bad: label.startsWith('删除') }"
+          @click="
+            dismiss();
+            act();
+          "
+        >
+          {{ label }}
+        </button>
+      </div>
+    </div>
     <div class="shade" v-if="modal">
       <section class="card">
         <h3>{{ modal === "delete" ? "删除命令组" : folderOp }}</h3>

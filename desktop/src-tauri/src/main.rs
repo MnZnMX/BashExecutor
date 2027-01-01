@@ -127,6 +127,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_terminal,
             terminal_event,
+            groups::backup_cleanup,
             groups::list_backups,
             groups::read_backup,
             groups::read_groups,
