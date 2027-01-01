@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContextMenu from "./ContextMenu.vue";
 import { prefs } from "./preferences";
 import {
   startPath,
@@ -13,6 +14,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { X, Maximize, Minimize } from "lucide-vue-next";
+const menu = ref<InstanceType<typeof ContextMenu>>();
 
 const props = defineProps<{
   id: number;
@@ -23,9 +25,12 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   select: [];
+  rename: [];
+  split: [axis: "x" | "y", before: boolean];
   details: [details: { id: number; commands: string[] }];
   review: [job: Job];
   close: [];
+  reconnect: [];
   maximize: [];
   status: [state: Status];
   update: [path: string, distro: string, done: boolean];
@@ -155,7 +160,11 @@ channel.onmessage = ({ kind, value }) => {
 watch(
   () => props.active,
   (active) => {
-    if (active) requestAnimationFrame(() => term.focus());
+    if (active)
+      requestAnimationFrame(() => {
+        if (!disposed && !document.querySelector(".menu-back,.shade"))
+          term.focus();
+      });
   },
 );
 onMounted(async () => {
@@ -192,11 +201,70 @@ onBeforeUnmount(() => {
   if (live) void send({ kind: "close" });
   term.dispose();
 });
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    alert("无法访问剪贴板，请检查系统权限");
+  }
+}
+async function pasteText() {
+  try {
+    const text = await navigator.clipboard.readText();
+    if (
+      /[\r\n]/.test(text) &&
+      !confirm("剪贴板含换行，粘贴可能立即执行命令。继续？")
+    )
+      return;
+    if (
+      !live ||
+      disposed ||
+      !props.active ||
+      question.value ||
+      !host.value?.clientWidth
+    )
+      return;
+    term.focus();
+    term.paste(text);
+  } catch {
+    alert("无法读取剪贴板，请使用 Ctrl+Shift+V 或系统粘贴功能");
+  }
+}
+function paneMenu(e: MouseEvent, body: boolean) {
+  const actions: [string, () => void][] = [];
+  emit("select");
+  if (body) term.focus();
+  if (status.value.phase === "closed")
+    actions.push(["重新连接", () => emit("reconnect")]);
+  if (body) {
+    const selection = term.getSelection();
+    if (selection) actions.push(["复制选中文本", () => copyText(selection)]);
+    if (live && !question.value) actions.push(["粘贴", pasteText]);
+    actions.push(
+      ["全选终端文本", () => term.selectAll()],
+      ["滚动到底部", () => term.scrollToBottom()],
+    );
+  }
+  const cwd = path;
+  if (cwd) actions.push(["复制工作目录", () => copyText(cwd)]);
+  actions.push(
+    ["重命名终端", () => emit("rename")],
+    [props.zoom ? "还原分屏" : "最大化终端", () => emit("maximize")],
+    ["向左分屏", () => emit("split", "x", true)],
+    ["向右分屏", () => emit("split", "x", false)],
+    ["向上分屏", () => emit("split", "y", true)],
+    ["向下分屏", () => emit("split", "y", false)],
+    ["关闭终端", () => emit("close")],
+  );
+  menu.value?.show(e, actions);
+}
 </script>
 
 <template>
   <section :class="['pane', { focused: active }]" @pointerdown="emit('select')">
-    <header @dblclick="emit('maximize')">
+    <ContextMenu ref="menu" />
+    <header @dblclick="emit('maximize')" @contextmenu="paneMenu($event, false)">
       <i
         :class="{
           offline: status.phase === 'closed',
@@ -204,7 +272,7 @@ onBeforeUnmount(() => {
           executing: status.progress,
         }"
       ></i
-      ><strong>{{ title }} · {{ id }}</strong>
+      ><strong class="ellipsis" :title="title">{{ title }} · {{ id }}</strong>
       <small
         >{{ describe(status) }}
         <template v-if="status.task">
@@ -213,6 +281,9 @@ onBeforeUnmount(() => {
           · {{ duration(status.busySeconds) }}</template
         ></small
       ><span class="spacer"></span>
+      <button v-if="status.phase === 'closed'" @click="emit('reconnect')">
+        重新连接
+      </button>
       <button title="最大化或还原" @click="emit('maximize')">
         <component :is="zoom ? Minimize : Maximize" />
       </button>
@@ -256,6 +327,10 @@ onBeforeUnmount(() => {
         确认执行
       </button>
     </form>
-    <div class="host" ref="host"></div>
+    <div
+      class="host"
+      ref="host"
+      @contextmenu.capture="paneMenu($event, true)"
+    ></div>
   </section>
 </template>

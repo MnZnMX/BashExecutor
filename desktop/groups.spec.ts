@@ -334,6 +334,19 @@ test("活动任务与队列控制使用当前终端 ID 和批次 ID", async () =
     id: 7,
     event: { kind: "pause", id: 42 },
   });
+  await w.get(".pending-item").trigger("contextmenu");
+  await choose("移至队尾");
+  expect(invoke).toHaveBeenLastCalledWith("terminal_event", {
+    id: 7,
+    event: { kind: "reorder", order: [44, 43] },
+  });
+  await w.get(".pending-item").trigger("contextmenu");
+  const st = w.props("status");
+  await w.setProps({ status: { ...st, queue: st.queue.slice(1) } });
+  const calls = vi.mocked(invoke).mock.calls.length;
+  await choose("移至队尾");
+  expect(vi.mocked(invoke).mock.calls).toHaveLength(calls);
+  await w.setProps({ status: st });
   await w.get(".pending-item .ellipsis").trigger("click");
   expect(invoke).toHaveBeenLastCalledWith("terminal_event", {
     id: 7,
@@ -415,7 +428,10 @@ test("历史页失败定位、查找输出和重新执行必须经过预览", as
   expect(w.get(".trail").text()).toContain("未执行");
   await w.get(".hist-controls input").setValue("example-19");
   expect(w.get(".log-text mark").text()).toBe("example-19");
-  await w.get(".trail button").trigger("click");
+  await w.get(".past-item").trigger("contextmenu");
+  await choose("查看执行详情");
+  await w.get(".trail button").trigger("contextmenu");
+  await choose("定位输出");
   expect(w.get(".compare").text()).toContain("echo example-19");
   await w.get("#past input").setValue("不匹配");
   expect(w.find(".past-item").exists()).toBe(false);
@@ -691,5 +707,149 @@ test("CLI 已升级为 v2 时仍合并本机旧目录", async () => {
     expect(w.findAll(".branch")).toHaveLength(2);
   } finally {
     localStorage.removeItem("be.folders");
+  }
+});
+
+import { layoutKey, arrange, readLayout } from "./src/layout";
+async function choose(title: string) {
+  const b = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(".context-list button"),
+  ).find((el) => el.textContent?.trim() === title);
+  expect(b, title).toBeTruthy();
+  b!.click();
+  await flushPromises();
+}
+test("嵌套分屏按父区计算，拒绝非法布局", () => {
+  const root = {
+    axis: "x",
+    ratio: 0.6,
+    a: 1,
+    b: { axis: "y", ratio: 0.25, a: 2, b: 3 },
+  } as const;
+  const out = arrange(root);
+  expect(out.panels[3]).toEqual({
+    left: "60%",
+    width: "40%",
+    top: "25%",
+    height: "75%",
+  });
+  for (const bad of [
+    { ...root, ratio: 1 },
+    { ...root, a: 3 },
+    { ...root, axis: "?" },
+  ]) {
+    expect(() => readLayout(JSON.stringify({ focus: 1, root: bad }))).toThrow();
+  }
+});
+test("工作区调整、重命名、复制布局为新会话、关闭需确认", async () => {
+  const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  localStorage.removeItem(layoutKey);
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    await w.get("[title=向右分屏]").trigger("click");
+    const bar = w.get(".divider");
+    Object.defineProperty(bar.element, "hasPointerCapture", {
+      value: () => true,
+    });
+    vi.spyOn(
+      w.get(".workspace").element,
+      "getBoundingClientRect",
+    ).mockReturnValue({ left: 0, width: 1000 } as DOMRect);
+    bar.element.dispatchEvent(
+      new MouseEvent("pointermove", { clientX: 650, bubbles: true }),
+    );
+    await flushPromises();
+    expect(bar.attributes("aria-valuenow")).toBe("65");
+    await bar.trigger("dblclick");
+    await bar.trigger("keydown", { key: "ArrowLeft" });
+    expect(bar.attributes("aria-valuenow")).toBe("45");
+    await bar.trigger("dblclick");
+    expect(bar.attributes("aria-valuenow")).toBe("50");
+    await bar.trigger("keydown", { key: "ArrowRight" });
+    const action = async (title: string) => {
+      await w.get(".tabs button").trigger("contextmenu");
+      await choose(title);
+    };
+    await action("重命名工作区");
+    await w.get("[aria-label=新名称]").setValue("工作台");
+    await w.get(".card").trigger("submit");
+    expect(w.get(".tabs button").text()).toContain("工作台");
+    await action("保存工作区布局");
+    expect(JSON.parse(localStorage.getItem(layoutKey)!).root.ratio).toBe(0.55);
+    await action("恢复布局到新工作区");
+    expect(w.findAll(".terminal-stub")).toHaveLength(4);
+    expect(w.get(".divider").attributes("aria-valuenow")).toBe("55");
+    expect(w.get("footer").text()).toContain("当前终端 · 4");
+    confirm.mockReturnValueOnce(false);
+    await action("关闭工作区");
+    expect(w.findAll(".terminal-stub")).toHaveLength(4);
+    await action("关闭工作区");
+    expect(w.findAll(".terminal-stub")).toHaveLength(2);
+    expect(w.get("footer").text()).toContain("当前终端 · 4");
+  } finally {
+    w.unmount();
+    localStorage.removeItem(layoutKey);
+    alert.mockRestore();
+    confirm.mockRestore();
+  }
+});
+test("行菜单修改草稿，右键关闭保留未保存提示", async () => {
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    await w.get("[title=编辑]").trigger("click");
+    await flushPromises();
+    const count = w.findAll("textarea").length;
+    await w.get(".line").trigger("contextmenu");
+    await choose("复制命令");
+    expect(w.findAll("textarea")).toHaveLength(count + 1);
+    await w.get(".page-tab").trigger("contextmenu");
+    await choose("关闭标签");
+    expect(w.get(".shade").text()).toContain("保存并关闭");
+  } finally {
+    w.unmount();
+  }
+});
+test("预览右键重复与移除只改变本批", async () => {
+  const w = preview();
+  try {
+    await w.get("article").trigger("contextmenu");
+    await choose("重复加入");
+    expect(w.findAll("article")).toHaveLength(4);
+    await w.get("article").trigger("contextmenu");
+    await choose("移除实例");
+    expect(w.findAll("article")).toHaveLength(3);
+    expect(w.emitted("launch")).toBeUndefined();
+  } finally {
+    w.unmount();
+  }
+});
+
+test("断开后重新连接仅替换当前窗格，保持分屏比例且不重放任务", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    await w.get("[title=向下分屏]").trigger("click");
+    await w.get(".divider").trigger("keydown", { key: "ArrowUp" });
+
+    const node = w.findAll(".terminal-stub")[1];
+    const pane = w.findAllComponents(".terminal-stub")[1];
+    expect(node.attributes("id")).toBe("2");
+    pane.vm.$emit("update", "/tmp", "Ubuntu", true);
+    await flushPromises();
+    pane.vm.$emit("reconnect");
+    await flushPromises();
+    expect(w.findAll(".terminal-stub").map((p) => p.attributes("id"))).toEqual([
+      "1",
+      "3",
+    ]);
+    expect(w.get(".divider").attributes("aria-valuenow")).toBe("45");
+    expect(w.findAll(".terminal-stub")[1].attributes("job")).toBeUndefined();
+  } finally {
+    w.unmount();
+    confirm.mockRestore();
   }
 });

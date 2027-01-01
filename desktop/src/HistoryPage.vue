@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContextMenu from "./ContextMenu.vue";
 import {
   computed,
   ref,
@@ -20,6 +21,7 @@ import {
   Copy,
 } from "lucide-vue-next";
 import { validate, clone, type Job } from "./groups";
+const menu = ref<InstanceType<typeof ContextMenu>>();
 type Attempt = {
   step: number;
   number: number;
@@ -285,9 +287,64 @@ function parts(text: string) {
     ),
   );
 }
+
+function historyMenu(e: MouseEvent, id: string) {
+  async function run(action: () => void) {
+    if (detail.value?.id !== id) await select(id);
+    if (detail.value?.id === id) action();
+  }
+  menu.value?.show(e, [
+    [
+      "查看运行日志",
+      () =>
+        run(() => {
+          tab.value = "运行日志";
+        }),
+    ],
+    [
+      "查看执行详情",
+      () =>
+        run(() => {
+          tab.value = "执行详情";
+        }),
+    ],
+    ["重新执行预览", () => run(() => replay())],
+    ["导出日志", () => run(exportLog)],
+    [
+      "日志文件管理",
+      () =>
+        run(() => {
+          tab.value = "日志文件";
+        }),
+    ],
+  ]);
+}
+function stepMenu(e: MouseEvent, i: number) {
+  const id = detail.value?.id,
+    cmd = steps.value[i].cmd;
+  menu.value?.show(e, [
+    ["复制原始命令", () => copy(cmd)],
+    [
+      "定位输出",
+      () => {
+        if (detail.value?.id === id) focus(i);
+      },
+    ],
+    [
+      "从所在组重新预览",
+      () => {
+        if (detail.value?.id === id) {
+          focus(i);
+          replay(true);
+        }
+      },
+    ],
+  ]);
+}
 </script>
 <template>
   <section class="studio history">
+    <ContextMenu ref="menu" />
     <Teleport to="#past">
       <div class="row">
         <b class="spacer"><History /> 历史任务</b
@@ -317,6 +374,7 @@ function parts(text: string) {
       <div class="library">
         <button
           class="past-item"
+          @contextmenu="historyMenu($event, r.id)"
           v-for="r in results"
           :key="r.id"
           :class="{ chosen: detail?.id === r.id }"
@@ -369,6 +427,7 @@ function parts(text: string) {
           :key="i"
           :class="{ chosen: step === i, bad: failed === i }"
           @click="focus(i)"
+          @contextmenu="stepMenu($event, i)"
         >
           {{ i < detail.done ? "✓" : i === failed ? "×" : "○" }} {{ s.i + 1 }} ·
           {{ s.name }} / {{ s.j + 1 }}

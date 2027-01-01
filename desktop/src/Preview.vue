@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContextMenu from "./ContextMenu.vue";
 import { prefs } from "./preferences";
 import { useDrop } from "./drop";
 import { ref, computed, reactive, nextTick } from "vue";
@@ -28,6 +29,7 @@ import {
   type Job,
   type Target,
 } from "./groups";
+const menu = ref<InstanceType<typeof ContextMenu>>();
 const props = defineProps<{
   groups: Group[];
   targets: Target[];
@@ -248,9 +250,32 @@ const { line, start, end, events } = useDrop(
   () => items.value.map((x) => x.id),
   (i, j) => move(items.value, i, j - i),
 );
+
+function instanceMenu(e: MouseEvent, i: number) {
+  const x = items.value[i];
+  const actions: [string, () => void][] = [
+    [
+      x.fold ? "展开命令组" : "折叠命令组",
+      () => {
+        x.fold = !x.fold;
+      },
+    ],
+    ["重复加入", () => items.value.splice(i + 1, 0, instance(x.g))],
+  ];
+  if (i) actions.push(["移至最前", () => move(items.value, i, -i)]);
+  if (i < items.value.length - 1)
+    actions.push([
+      "移至最后",
+      () => move(items.value, i, items.value.length - 1 - i),
+    ]);
+  if (items.value.length > 1)
+    actions.push(["移除实例", () => items.value.splice(i, 1)]);
+  menu.value?.show(e, actions);
+}
 </script>
 <template>
   <section class="studio preview">
+    <ContextMenu ref="menu" />
     <div class="row page-head">
       <ListOrdered />
       <div class="spacer">
@@ -316,7 +341,12 @@ const { line, start, end, events } = useDrop(
             class="insert-line"
             :style="{ top: line + 'px' }"
           ></div>
-          <article class="drop-row" v-for="(x, i) in items" :key="x.id">
+          <article
+            class="drop-row"
+            @contextmenu="instanceMenu($event, i)"
+            v-for="(x, i) in items"
+            :key="x.id"
+          >
             <div class="row strip">
               <span
                 draggable="true"

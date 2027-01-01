@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContextMenu from "./ContextMenu.vue";
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -19,6 +20,7 @@ import {
 } from "lucide-vue-next";
 import { duration, describe, move, type Status } from "./groups";
 import { useDrop } from "./drop";
+const menu = ref<InstanceType<typeof ContextMenu>>();
 const props = defineProps<{
   id: number;
   status: Status;
@@ -100,8 +102,31 @@ function clear() {
   )
     send("clear", { ids: targets });
 }
+
+function queueMenu(e: MouseEvent, id: number) {
+  const order = ids();
+  function shift(to: number) {
+    if (order.join() !== ids().join()) {
+      error.value = "队列已变化，请重新选择";
+      return;
+    }
+    reorder(order.indexOf(id), to);
+  }
+  const actions: [string, () => void][] = [
+    [selected.value === id ? "收起详情" : "查看详情", () => inspect(id)],
+  ];
+  if (order[0] !== id) actions.push(["移至队首", () => shift(0)]);
+  if (order.at(-1) !== id)
+    actions.push(["移至队尾", () => shift(order.length - 1)]);
+  actions.push(
+    ["移出并重新预览", () => take(id)],
+    ["取消排队", () => send("cancel", { id })],
+  );
+  menu.value?.show(e, actions);
+}
 </script>
 <template>
+  <ContextMenu ref="menu" />
   <section
     class="tasks"
     v-if="
@@ -216,6 +241,7 @@ function clear() {
             v-for="(q, i) in status.queue"
             :key="q.id"
             class="row pending-item drop-row"
+            @contextmenu="queueMenu($event, q.id)"
           >
             <span draggable="true" @dragstart="start($event, i)" @dragend="end"
               ><GripVertical

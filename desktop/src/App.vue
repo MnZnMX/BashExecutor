@@ -1,15 +1,12 @@
 <script setup lang="ts">
+import ContextMenu from "./ContextMenu.vue";
 import { computed, ref } from "vue";
 import {
   SquareTerminal,
-  Search,
   Plus,
   Columns2,
   Rows2,
   Settings,
-  Folder,
-  Play,
-  Terminal,
   ArrowLeft,
   ArrowUp,
 } from "lucide-vue-next";
@@ -23,6 +20,7 @@ import { invoke } from "@tauri-apps/api/core";
 type Pane = {
   id: number;
   title: string;
+  custom?: boolean;
   job?: Job;
   status: Status;
   path: string;
@@ -30,12 +28,19 @@ type Pane = {
   details?: { id: number; commands: string[] };
   done: boolean;
 };
-type Branch = { axis: "x" | "y"; a: Tree; b: Tree };
-type Tree = number | Branch;
-type Workspace = { id: number; root: Tree; focus: number; zoom: boolean };
+import {
+  arrange,
+  layoutKey,
+  readLayout,
+  leaves,
+  type Branch,
+  type Tree,
+  type Workspace,
+} from "./layout";
 const library = ref<InstanceType<typeof Groups>>();
 const editing = computed(() => !!library.value?.activePage);
 import { prefs } from "./preferences";
+const menu = ref<InstanceType<typeof ContextMenu>>();
 
 const panes = ref<Pane[]>([]),
   spaces = ref<Workspace[]>([]),
@@ -73,9 +78,9 @@ function add(axis?: "x" | "y", before = false, job?: Job) {
     const split = (t: Tree): Tree =>
       typeof t === "number"
         ? t === old
-          ? { axis, a: before ? id : old, b: before ? old : id }
+          ? { axis, ratio: 0.5, a: before ? id : old, b: before ? old : id }
           : t
-        : { axis: t.axis, a: split(t.a), b: split(t.b) };
+        : { ...t, a: split(t.a), b: split(t.b) };
     w.root = split(w.root);
     w.focus = id;
     w.zoom = false;
@@ -117,12 +122,45 @@ async function launch(job: Job, target: number, queue: boolean) {
     alert(String(err));
   }
 }
-function leaves(t: Tree): number[] {
-  return typeof t === "number" ? [t] : [...leaves(t.a), ...leaves(t.b)];
+function reconnect(p: Pane) {
+  const w = space.value;
+  if (
+    !p.done ||
+    !w ||
+    !leaves(w.root).includes(p.id) ||
+    !confirm(
+      "用新的 Bash 会话替换此已断开的面板？屏幕输出将清空，不会重新执行之前的命令。",
+    )
+  )
+    return;
+  const id = ++next;
+  const replace = (t: Tree): Tree =>
+    typeof t === "number"
+      ? t === p.id
+        ? id
+        : t
+      : { ...t, a: replace(t.a), b: replace(t.b) };
+  w.root = replace(w.root);
+  w.focus = id;
+  panes.value.splice(panes.value.indexOf(p), 1, {
+    id,
+    title: p.custom ? p.title : "终端",
+    custom: p.custom,
+    status: fresh(),
+    path: "",
+    distro: "",
+    done: false,
+  });
 }
 function close(p: Pane) {
   const w = space.value;
-  if (!w || (!p.done && !confirm("关闭此终端可能中断其中的任务。确认关闭？")))
+  if (
+    !w ||
+    (!p.done &&
+      !confirm(
+        `关闭「${p.title} · ${p.id}」将中断其中的进程，结束 ${p.status.task ? 1 : 0} 个活动批次并移除 ${p.status.waiting} 个排队批次。确认关闭？`,
+      ))
+  )
     return;
   function remove(t: Tree): Tree | null {
     if (typeof t === "number") return t === p.id ? null : t;
@@ -130,7 +168,7 @@ function close(p: Pane) {
       b = remove(t.b);
     if (a === null) return b;
     if (b === null) return a;
-    return { axis: t.axis, a, b };
+    return { ...t, a, b };
   }
   const root = remove(w.root);
   if (root === null) {
@@ -143,33 +181,181 @@ function close(p: Pane) {
   }
   panes.value = panes.value.filter((x) => x.id !== p.id);
 }
-const layout = computed(() => {
-  const out: Record<number, Record<string, string>> = {};
-  function place(t: Tree, x: number, y: number, width: number, height: number) {
-    if (typeof t === "number") {
-      out[t] = {
-        left: x + "%",
-        top: y + "%",
-        width: width + "%",
-        height: height + "%",
-      };
-    } else {
-      const dx = t.axis === "x" ? width / 2 : 0,
-        dy = t.axis === "y" ? height / 2 : 0;
-      place(t.a, x, y, width - dx, height - dy);
-      place(t.b, x + dx, y + dy, width - dx, height - dy);
-    }
+const layout = computed(() =>
+  arrange(space.value?.zoom ? space.value.focus : space.value?.root),
+);
+type Bar = ReturnType<typeof arrange>["bars"][number];
+function resize(e: PointerEvent, b: Bar) {
+  const el = e.currentTarget as HTMLElement;
+  if (!el.hasPointerCapture(e.pointerId)) return;
+  const rect = el.parentElement!.getBoundingClientRect();
+  const pos =
+    b.node.axis === "x"
+      ? (e.clientX - rect.left) / rect.width
+      : (e.clientY - rect.top) / rect.height;
+  if (Number.isFinite(pos))
+    b.node.ratio = Math.max(
+      0.15,
+      Math.min(0.85, (pos * 100 - b.start) / b.size),
+    );
+}
+function adjust(e: KeyboardEvent, n: Branch) {
+  const keys =
+    n.axis === "x" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+  if (!keys.includes(e.key) && e.key !== "Home") return;
+  e.preventDefault();
+  n.ratio =
+    e.key === "Home"
+      ? 0.5
+      : Math.min(
+          0.85,
+          Math.max(0.15, n.ratio + (e.key === keys[0] ? -0.05 : 0.05)),
+        );
+}
+const renameTarget = ref<Workspace | Pane>(),
+  label = ref("");
+function rename(target: Workspace | Pane) {
+  renameTarget.value = target;
+  label.value = "title" in target ? target.title : target.name || "";
+}
+function commitName() {
+  const t = renameTarget.value,
+    v = label.value.trim();
+  if (!t || !v || v.length > 40 || /[\p{C}]/u.test(v)) return;
+  if ("title" in t) {
+    t.title = v;
+    t.custom = true;
+  } else t.name = v;
+  renameTarget.value = undefined;
+}
+function saveLayout(w: Workspace) {
+  try {
+    if (localStorage.getItem(layoutKey) && !confirm("覆盖已保存的工作区布局？"))
+      return;
+    const titles = Object.fromEntries(
+      panes.value
+        .filter((p) => p.custom && leaves(w.root).includes(p.id))
+        .map((p) => [p.id, p.title]),
+    );
+    localStorage.setItem(
+      layoutKey,
+      JSON.stringify({ root: w.root, name: w.name, focus: w.focus, titles }),
+    );
+    alert("已保存布局和自定义名称。恢复时将创建新会话。");
+  } catch (e) {
+    alert(String(e));
   }
-  const w = space.value;
-  if (w) place(w.zoom ? w.focus : w.root, 0, 0, 100, 100);
-  return out;
-});
+}
+function restore() {
+  try {
+    const raw = localStorage.getItem(layoutKey);
+    if (!raw) {
+      alert("请先右键工作区标签保存布局");
+      return;
+    }
+    const saved = readLayout(raw);
+    if (saved.titles.size + panes.value.length > 12) {
+      alert("恢复后将超过 12 个终端，请先关闭部分终端");
+      return;
+    }
+    if (
+      !confirm(
+        "将在新工作区创建 " +
+          saved.titles.size +
+          " 个独立 Bash 会话，不恢复进程、目录、环境和队列。继续？",
+      )
+    )
+      return;
+    const map = new Map<number, number>();
+    for (const [old, title] of saved.titles) {
+      const id = ++next;
+      map.set(old, id);
+      panes.value.push({
+        id,
+        title: title || "终端",
+        custom: !!title,
+        status: fresh(),
+        path: "",
+        distro: "",
+        done: false,
+      });
+    }
+    function build(t: Tree): Tree {
+      return typeof t === "number"
+        ? map.get(t)!
+        : { ...t, a: build(t.a), b: build(t.b) };
+    }
+    spaces.value.push({
+      id: next,
+      name: saved.name,
+      root: build(saved.root),
+      focus: map.get(saved.focus)!,
+      zoom: false,
+    });
+    current.value = next;
+    library.value?.terminal();
+  } catch (e) {
+    alert(String(e));
+  }
+}
+function closeWorkspace(w: Workspace) {
+  const ids = leaves(w.root),
+    list = panes.value.filter((p) => ids.includes(p.id));
+  if (
+    !confirm(
+      "关闭工作区中的 " +
+        ids.length +
+        " 个终端？将中断其中的进程和 " +
+        list.filter((p) => p.status.task).length +
+        " 个活动批次，并移除 " +
+        list.reduce((n, p) => n + p.status.waiting, 0) +
+        " 个排队批次。",
+    )
+  )
+    return;
+  panes.value = panes.value.filter((p) => !ids.includes(p.id));
+  spaces.value = spaces.value.filter((x) => x.id !== w.id);
+  if (current.value === w.id) current.value = spaces.value.at(-1)?.id ?? 0;
+}
+function workspaceMenu(e: MouseEvent, w?: Workspace) {
+  const actions: [string, () => void][] = [["新建工作区", () => add()]];
+  if (w)
+    actions.push(
+      ["重命名工作区", () => rename(w)],
+      ["保存工作区布局", () => saveLayout(w)],
+    );
+  actions.push(["恢复布局到新工作区", restore]);
+  if (w) actions.push(["关闭工作区", () => closeWorkspace(w)]);
+  menu.value?.show(e, actions);
+}
 if (prefs.auto) add();
 </script>
 
 <template>
+  <ContextMenu ref="menu" />
+  <div
+    class="shade"
+    v-if="renameTarget"
+    @keydown.esc="renameTarget = undefined"
+    @pointerdown.self="renameTarget = undefined"
+  >
+    <form class="card" @submit.prevent="commitName">
+      <h3>重命名{{ "title" in renameTarget ? "终端" : "工作区" }}</h3>
+      <input
+        aria-label="新名称"
+        placeholder="输入名称，最多 40 字"
+        maxlength="40"
+        v-model="label"
+        :ref="(el) => (el as HTMLInputElement)?.focus()"
+      />
+      <div class="row actions">
+        <button type="button" @click="renameTarget = undefined">取消</button
+        ><button class="primary" :disabled="!label.trim()">确定</button>
+      </div>
+    </form>
+  </div>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α8</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α9</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
     <div
@@ -193,18 +379,19 @@ if (prefs.auto) add();
     <button @click="library?.options()"><Settings /> 软件设置</button>
   </aside>
   <main>
-    <nav>
+    <nav @contextmenu="workspaceMenu($event)">
       <div class="tabs">
         <button
           v-for="(w, i) in spaces"
           :key="w.id"
+          @contextmenu.stop="workspaceMenu($event, w)"
           :class="{ active: !editing && w.id === current }"
           @click="
             library?.terminal();
             current = w.id;
           "
         >
-          <SquareTerminal />工作区 {{ i + 1 }}
+          <SquareTerminal />{{ w.name || "工作区 " + (i + 1) }}
           <small
             v-if="
               panes.some(
@@ -245,8 +432,8 @@ if (prefs.auto) add();
       <TerminalPane
         v-for="p in panes"
         :key="p.id"
-        v-show="!!layout[p.id]"
-        :style="layout[p.id]"
+        v-show="!!layout.panels[p.id]"
+        :style="layout.panels[p.id]"
         :id="p.id"
         :title="p.title"
         :job="p.job"
@@ -258,10 +445,40 @@ if (prefs.auto) add();
         @select="space && (space.focus = p.id)"
         @maximize="space && (space.zoom = !space.zoom)"
         @close="close(p)"
+        @reconnect="reconnect(p)"
+        @rename="rename(p)"
+        @split="
+          (axis, before) => {
+            if (space) space.focus = p.id;
+            add(axis, before);
+          }
+        "
         @update="
           (path, distro, done) => Object.assign(p, { path, distro, done })
         "
       />
+      <div
+        v-for="(bar, index) in layout.bars"
+        :key="index"
+        :style="bar.style"
+        :class="['divider', bar.node.axis]"
+        role="separator"
+        tabindex="0"
+        aria-label="调整分屏比例"
+        :aria-orientation="bar.node.axis === 'x' ? 'vertical' : 'horizontal'"
+        :aria-valuenow="Math.round(bar.node.ratio * 100)"
+        aria-valuemin="15"
+        aria-valuemax="85"
+        title="拖动调整分屏，双击等分"
+        @pointerdown.left.prevent="
+          ($event.currentTarget as HTMLElement).setPointerCapture(
+            $event.pointerId,
+          )
+        "
+        @pointermove="resize($event, bar)"
+        @dblclick="bar.node.ratio = 0.5"
+        @keydown="adjust($event, bar.node)"
+      ></div>
       <button v-if="!space" class="primary empty" @click="add()">
         <Plus /> 新建 WSL 终端
       </button>

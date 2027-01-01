@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, nextTick, onBeforeUnmount } from "vue";
+import ContextMenu from "./ContextMenu.vue";
+import { computed, ref, nextTick } from "vue";
 import Transfer from "./Transfer.vue";
 import { folders, checkFolder, inside } from "./groups";
 import {
@@ -45,6 +46,7 @@ import {
   type Job,
   type Status,
 } from "./groups";
+const menu = ref<InstanceType<typeof ContextMenu>>();
 const props = defineProps<{
   targets: {
     id: number;
@@ -461,27 +463,6 @@ function launch(p: Page, job: Job, target: number, queue: boolean) {
   closePage(p.id);
   selected.value = [];
 }
-const popup = ref<{ x: number; y: number; items: [string, () => void][] }>();
-const menuEl = ref<HTMLElement>();
-function navigate(e: KeyboardEvent) {
-  const items = Array.from(menuEl.value?.querySelectorAll("button") ?? []);
-  if (!items.length) return;
-  const index = items.indexOf(e.target as HTMLButtonElement);
-  const end = items.length - 1;
-  const next: Record<string, number> = {
-    Home: 0,
-    End: end,
-    ArrowUp: index > 0 ? index - 1 : end,
-    ArrowDown: index < end ? index + 1 : 0,
-  };
-  if (Object.hasOwn(next, e.key)) {
-    e.preventDefault();
-    items[next[e.key]].focus();
-  }
-}
-function dismiss() {
-  popup.value = undefined;
-}
 function context(e: MouseEvent, path = "", g?: Group) {
   if (!loaded.value || busy.value) return;
   const actions: [string, () => void][] = [];
@@ -556,21 +537,20 @@ function context(e: MouseEvent, path = "", g?: Group) {
         ["刷新命令库", reload],
       );
   }
-  popup.value = { x: e.clientX, y: e.clientY, items: actions };
-  nextTick(() => {
-    const el = menuEl.value,
-      p = popup.value;
-    if (!el || !p) return;
-    p.x = Math.max(4, Math.min(p.x, window.innerWidth - el.offsetWidth - 6));
-    p.y = Math.max(4, Math.min(p.y, window.innerHeight - el.offsetHeight - 6));
-    el.querySelector("button")?.focus({ preventScroll: true });
-  });
+  menu.value?.show(e, actions);
 }
-window.addEventListener("blur", dismiss);
-onBeforeUnmount(() => window.removeEventListener("blur", dismiss));
+
+function tabMenu(e: MouseEvent, activateTab: () => void, closeTab: () => void) {
+  menu.value?.show(e, [
+    ["切换到此标签", activateTab],
+    ["返回终端", terminal],
+    ["关闭标签", closeTab],
+  ]);
+}
 </script>
 
 <template>
+  <ContextMenu ref="menu" />
   <div class="row">
     <b>命令组 · {{ groups.length }}</b
     ><span class="spacer"></span>
@@ -746,6 +726,7 @@ onBeforeUnmount(() => window.removeEventListener("blur", dismiss));
       v-if="mode"
       class="row page-tab"
       id="page--3"
+      @contextmenu="tabMenu($event, () => activate(-3), closeTransfer)"
       :class="{ active: activePage === -3 }"
     >
       <button @click="activate(-3)"><ArrowRightLeft />导入与导出</button
@@ -754,6 +735,7 @@ onBeforeUnmount(() => window.removeEventListener("blur", dismiss));
     <div
       v-if="optionsOpen"
       id="page--2"
+      @contextmenu="tabMenu($event, options, closeOptions)"
       class="row page-tab"
       :class="{ active: activePage === -2 }"
     >
@@ -765,6 +747,7 @@ onBeforeUnmount(() => window.removeEventListener("blur", dismiss));
       v-if="historyOpen"
       class="row page-tab"
       id="page--1"
+      @contextmenu="tabMenu($event, history, closeHistory)"
       :class="{ active: activePage === -1 }"
     >
       <button @click="history"><History />执行历史</button
@@ -773,6 +756,13 @@ onBeforeUnmount(() => window.removeEventListener("blur", dismiss));
     <div
       class="row page-tab"
       v-for="p in pages"
+      @contextmenu="
+        tabMenu(
+          $event,
+          () => activate(p.id),
+          () => requestClose(p),
+        )
+      "
       :key="p.id"
       :id="'page-' + p.id"
       :class="{ active: activePage === p.id }"
@@ -851,35 +841,6 @@ onBeforeUnmount(() => window.removeEventListener("blur", dismiss));
     </template>
   </Teleport>
   <Teleport to="body">
-    <div
-      v-if="popup"
-      class="menu-back"
-      @pointerdown.self="dismiss"
-      @contextmenu.prevent="dismiss"
-      @keydown.esc="dismiss"
-    >
-      <div
-        ref="menuEl"
-        class="context-list"
-        role="menu"
-        @keydown="navigate"
-        :style="{ left: popup.x + 'px', top: popup.y + 'px' }"
-      >
-        <button
-          v-for="[label, act] in popup.items"
-          role="menuitem"
-          tabindex="-1"
-          :key="label"
-          :class="{ bad: label.startsWith('删除') }"
-          @click="
-            dismiss();
-            act();
-          "
-        >
-          {{ label }}
-        </button>
-      </div>
-    </div>
     <div class="shade" v-if="modal">
       <section class="card">
         <h3>{{ modal === "delete" ? "删除命令组" : folderOp }}</h3>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContextMenu from "./ContextMenu.vue";
 import { prefs } from "./preferences";
 import { useDrop } from "./drop";
 import { computed, ref, watch, nextTick } from "vue";
@@ -24,6 +25,7 @@ import {
   move,
   type Group,
 } from "./groups";
+const menu = ref<InstanceType<typeof ContextMenu>>();
 const props = defineProps<{
   group: Group;
   source?: Group;
@@ -153,6 +155,28 @@ const { line, start, end, events } = useDrop(
   () => rows.value.map((x) => x.id),
   (i, j) => move(rows.value, i, j - i),
 );
+
+function rowMenu(e: MouseEvent, i: number) {
+  if ((e.target as HTMLElement).closest("textarea,input")) return;
+  const r = rows.value[i];
+  const actions: [string, () => void][] = [
+    ["在上方插入", () => add(i - 1)],
+    ["在下方插入", () => add(i)],
+    ["复制命令", () => add(i, true)],
+    [
+      r.on ? "禁用命令" : "启用命令",
+      () => {
+        r.on = !r.on;
+      },
+    ],
+  ];
+  if (i) actions.push(["上移命令", () => move(rows.value, i, -1)]);
+  if (i < rows.value.length - 1)
+    actions.push(["下移命令", () => move(rows.value, i, 1)]);
+  if (rows.value.length > 1)
+    actions.push(["删除命令", () => rows.value.splice(i, 1)]);
+  menu.value?.show(e, actions);
+}
 </script>
 <template>
   <section
@@ -160,6 +184,7 @@ const { line, start, end, events } = useDrop(
     class="studio editor"
     @keydown.ctrl.s.prevent="submit()"
   >
+    <ContextMenu ref="menu" />
     <div class="row page-head">
       <Pencil />
       <div class="spacer">
@@ -206,6 +231,7 @@ const { line, start, end, events } = useDrop(
           ></div>
           <div
             class="line drop-row"
+            @contextmenu="rowMenu($event, i)"
             v-for="(r, i) in rows"
             :key="r.id"
             :class="{ muted: !r.on }"
