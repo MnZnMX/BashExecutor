@@ -96,6 +96,23 @@ class Bridge(unittest.TestCase):
         self.send(kind="submit", groups=[dict(name="验证", commands=cmds, cwd="~",timeout=1)],
                   params=params or {}, queue=queue)
 
+    def test_private_and_range(self):
+        self.start()
+        g=dict(name="验证",commands=['test "$BE_PARAM_x" = sample'],cwd="~",timeout=2,
+               controls={"x":{"kind":"secret"}})
+        self.send(kind="submit",record=True,groups=[g],bindings=[{"x":"sample"}])
+        while True:
+            event=json.loads(self.child.stdout.readline())
+            self.assertNotEqual(event["kind"],"history")
+            if event["kind"]=="output":
+                self.send(kind="ack")
+            if event["kind"]=="result":
+                self.assertFalse(event["value"]["error"])
+                break
+        g["controls"]["x"]={"kind":"decimal","min":0,"max":2}
+        self.send(kind="submit",groups=[g],bindings=[{"x":"3.5"}])
+        self.assertTrue(self.until("result")[1]["error"])
+
     def test_append(self):
         self.start()
         self.send(kind="input",data="cd ~/bash_test; before=$BASHPID; export V=works; f(){ echo FUNC; }\r")

@@ -13,6 +13,34 @@ use std::{
 };
 use tauri::{ipc::Channel, Manager, State};
 
+#[tauri::command]
+async fn browse_wsl(path: String) -> Result<Value, String> {
+    list_wsl(&path)
+}
+fn list_wsl(path: &str) -> Result<Value, String> {
+    if !(path == "~" || path.starts_with("~/") || path.starts_with('/'))
+        || path.chars().any(char::is_control)
+    {
+        return Err("请输入 WSL 绝对路径".into());
+    }
+    // Only the fixed script is executable. The selected path is a data argument.
+    let script = r#"import os,sys,json,itertools
+p=os.path.abspath(os.path.expanduser(sys.argv[1]))
+if os.path.isfile(p): p=os.path.dirname(p)
+with os.scandir(p) as items:
+ rows=[dict(name=e.name,dir=e.is_dir()) for e in itertools.islice(items,2001) if e.name.isprintable()]
+rows.sort(key=lambda x:(not x['dir'],x['name'].casefold()))
+print(json.dumps(dict(path=p,parent=os.path.dirname(p),entries=rows[:2000],truncated=len(rows)>2000)))"#;
+    let output = Command::new("wsl.exe")
+        .args(["--exec", "python3", "-I", "-B", "-c", script, path])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("无法读取目录，请检查路径和 WSL 权限".into());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+}
 fn spawn_bridge() -> Result<std::process::Child, String> {
     // Stream bundled Python over stdin to avoid Windows command line size limits.
     const SOURCE: &str = concat!(
@@ -127,6 +155,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_terminal,
             terminal_event,
+            browse_wsl,
             groups::backup_cleanup,
             groups::list_backups,
             groups::read_backup,
@@ -150,6 +179,14 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    #[ignore = "requires WSL and Python 3"]
+    fn browse_wsl_home() {
+        assert!(list_wsl("C:/tmp").is_err());
+        let home = list_wsl("~").unwrap();
+        assert!(home["path"].as_str().unwrap().starts_with('/'));
+        assert!(home["entries"].is_array());
+    }
     #[test]
     #[ignore = "requires WSL and Python 3"]
     fn windows_wsl_pty_roundtrip() {

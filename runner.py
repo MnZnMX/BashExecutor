@@ -2,7 +2,8 @@
 import os
 import shlex
 import re
-from group_model import enabled_group
+from group_model import enabled_group, check_control, sensitive
+import getpass
 from group_model import RISK, VAR, PREFIX, parameter_names, parameter_labels
 import signal
 import socket
@@ -30,15 +31,26 @@ def prepare(groups, env):
     if labels:
         say(CYAN, "整批参数 · 回车使用默认值 · Ctrl+C 取消")
     for name, label in labels.items():
-        default = defaults.get(name)
+        rules = [g["controls"][name] for g in groups if name in g.get("controls",{})]
+        hidden = any(r["kind"]=="secret" for r in rules)
+        default = None if hidden else defaults.get(name)
+        for r in rules:
+            if r["kind"] in ("choice","bool"):
+                say(CYAN, "可选：" + " / ".join(r.get("options",["true","false"])))
         hint = "必填" if default is None else f"默认 {default!r}"
         while True:
-            value = ask(f"  {label} [{hint}]：")
+            value = getpass.getpass(f"  {label} [敏感]：") if hidden else ask(f"  {label} [{hint}]：")
             if value == "" and default is not None:
                 value = default
             if value.strip() and value.isprintable():
                 if any(name in g.get("integers",[]) for g in groups) and not re.fullmatch(r"[+-]?[0-9]+",value):
                     say(RED, "请输入整数")
+                    continue
+                try:
+                    for rule in rules:
+                        check_control(rule, value)
+                except ValueError as e:
+                    say(RED, str(e))
                     continue
                 env[PREFIX + name] = value
                 break
@@ -294,6 +306,9 @@ def execute(group, logging=True):
 
 def execute_batch(groups, logging=True):
     groups = [enabled_group(g) for g in groups]
+    if any(map(sensitive,groups)):
+        logging = False
+        say(YELLOW, "包含敏感参数，本批不写日志。")
     for group in groups:
         if group.get("mode") == "always":
             group["commands"].insert(0,"builtin cd -- " + shlex.quote(os.path.expanduser(group["cwd"])))

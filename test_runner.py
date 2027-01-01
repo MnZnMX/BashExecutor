@@ -54,6 +54,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(data["schemes"], schemes)
         self.assertTrue(data["groups"][0]["favorite"])
 
+    def test_parameter_controls(self):
+        from group_model import check_control
+        g = dict(self.g,commands=['test "$BE_PARAM_x" = sample'],controls={"x":{"kind":"secret"}})
+        with self.assertRaises(ValueError):
+            main.save([dict(g,params={"x":"sample"})])
+        with patch("getpass.getpass",return_value="sample"), patch("builtins.input",side_effect=["y"]):
+            self.assertTrue(runner.execute(g))
+        self.assertFalse((runner.ROOT/"logs/output.log").exists())
+        for rule,value in [({"kind":"choice","options":["one"]},"two"),({"kind":"file"},"C:/"),({"kind":"bool"},"yes")]:
+            with self.assertRaises(ValueError):
+                check_control(rule,value)
+
     def test_folder_backup(self):
         g = dict(self.g, folder="开发/环境", id="local")
         main.save([g])

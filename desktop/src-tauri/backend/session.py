@@ -9,7 +9,7 @@ if "validate" not in globals():
     from pathlib import Path
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from group_model import enabled_group, validate, parameter_names, VAR, RISK, PREFIX
+    from group_model import check_control, sensitive, enabled_group, validate, parameter_names, VAR, RISK, PREFIX
 
 # Only trigger the fixed launcher if Readline reports a blank line.
 # Never paste command text into keyboard input.
@@ -190,6 +190,8 @@ class Scheduler:
                         raise ValueError("参数不能为空")
                     if key in group["integers"] and not re.fullmatch(r"[+-]?[0-9]+", value):
                         raise ValueError(key+" 必须为整数")
+                    if key in group["controls"]:
+                        check_control(group["controls"][key], value)
                     setup.append("builtin export " + PREFIX + key + "=" + shlex.quote(value))
                 for i, cmd in enumerate(group["commands"], 1):
                     if len(cmd.encode()) > 32768:
@@ -204,7 +206,7 @@ class Scheduler:
             self.serial += 1
             # Do not archive disabled commands, unused defaults, or comments.
             snapshot = [enabled_group(g) for g in groups]
-            capture = event.get("record") is True and not any(
+            capture = event.get("record") is True and not any(map(sensitive, snapshot)) and not any(
                 PRIVATE.search(c) for g in snapshot for c in g["commands"])
             job = dict(groups=snapshot,bindings=[{k:v[k] for k in parameter_names(g["commands"])}
                                                   for g,v in zip(snapshot,values)],

@@ -943,6 +943,15 @@ test("拖动多选到非焦点分屏只打开预览", async () => {
     await w.get(".entry").trigger("dragstart", { dataTransfer });
     await w.get(".terminal-stub").trigger("dragover", { dataTransfer });
     expect(w.get(".terminal-stub").classes()).toContain("drop-target");
+    const pane = w.get(".terminal-stub");
+    const child = document.createElement("span");
+    pane.element.append(child);
+    for (let i = 0; i < 10; i++)
+      await pane.trigger("dragleave", { relatedTarget: child });
+    expect(pane.classes()).toContain("drop-target");
+    await pane.trigger("dragleave", { relatedTarget: document.body });
+    expect(pane.classes()).not.toContain("drop-target");
+    await pane.trigger("dragenter", { dataTransfer });
     await w.get(".terminal-stub").trigger("drop", { dataTransfer });
     await flushPromises();
     expect(w.get("[aria-label=目标终端]").element.value).toBe("1");
@@ -975,4 +984,170 @@ test("个人迁移保留收藏，导入副本重映射方案，跳过冲突时�
   expect(next[1].id).not.toBe(g.id);
   rows[0].action = "skip";
   expect(importSchemes([], schemes, rows, local)).toEqual([]);
+});
+
+import { check } from "./src/controls";
+import { keyProblem, chord } from "./src/shortcuts";
+test("范围和下拉选择校验，敏感项不进入展示和历史", async () => {
+  const g = {
+    ...examples[0],
+    commands: ["echo $BE_PARAM_x $BE_PARAM_y $BE_PARAM_z"],
+    controls: {
+      x: { kind: "secret" },
+      y: { kind: "choice", options: ["dev", "prod"] },
+      z: { kind: "decimal", min: 0, max: 1 },
+    },
+  };
+  expect(() =>
+    parse(JSON.stringify([{ ...g, params: { x: "bad" } }])),
+  ).toThrow();
+  expect(check({ kind: "file" }, "C:/file")).toBeTruthy();
+  expect(check({ kind: "bool" }, "false")).toBe("");
+  const w = mount(Preview, {
+    props: { trial: false, targets: [], groups: [g] },
+  });
+  await w.get("input[type=password]").setValue("doNotShow");
+  await w.get(".binding select").setValue("prod");
+  await w.get("[data-id='0:z']").setValue("1.2");
+  await w.get(".actions .primary").trigger("click");
+  expect(w.emitted("launch")).toBeUndefined();
+  expect(w.text()).toContain("最大值");
+  await w.get("[data-id='0:z']").setValue("0.25");
+  await w.get(".page-head button:last-child").trigger("click");
+  expect(w.html()).not.toContain("doNotShow");
+  await w.get(".actions .primary").trigger("click");
+  expect(w.emitted("launch")![0][0]).toMatchObject({
+    record: false,
+    bindings: [{ x: "doNotShow", y: "prod", z: "0.25" }],
+  });
+  w.unmount();
+});
+test("方案管理改名、替换失效引用并重复组", async () => {
+  raw = JSON.stringify({
+    version: 2,
+    groups: [{ ...examples[0], id: "one" }],
+    folders: [],
+    schemes: [{ name: "原方案", steps: [{ id: "lost", split: [] }] }],
+  });
+  const w = await screen();
+  await w.get("[title=执行方案]").trigger("click");
+  await w.get("[title=编辑方案]").trigger("click");
+  expect(w.get(".manager .primary").attributes("disabled")).toBeDefined();
+  await w.get(".scheme-row select").setValue("0");
+  await w.get("[title=重复此组]").trigger("click");
+  await w.get(".manager input").setValue("新方案");
+  await w.get(".manager .primary").trigger("click");
+  await flushPromises();
+  expect(JSON.parse(raw).schemes).toEqual([
+    {
+      name: "新方案",
+      steps: [
+        { id: "one", split: [] },
+        { id: "one", split: [] },
+      ],
+    },
+  ]);
+  w.unmount();
+});
+test("快捷键冲突、保留键和工作区操作", async () => {
+  expect(keyProblem({ ...defaults, findGroup: defaults.newSpace })).toContain(
+    "冲突",
+  );
+  expect(keyProblem({ ...defaults, findGroup: "Ctrl+Shift+C" })).toContain(
+    "保留",
+  );
+  expect(
+    chord(new KeyboardEvent("keydown", { code: "KeyC", ctrlKey: true })),
+  ).toBe("");
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    await w
+      .get("nav")
+      .trigger("keydown", { code: "KeyT", ctrlKey: true, shiftKey: true });
+    expect(w.findAll(".terminal-stub")).toHaveLength(2);
+    await w
+      .get("nav")
+      .trigger("keydown", { code: "KeyS", ctrlKey: true, shiftKey: true });
+    await flushPromises();
+    await w
+      .findAll("button")
+      .find((b) => b.text() === "快捷键")!
+      .trigger("click");
+    await w
+      .get(".shortcut")
+      .trigger("keydown", { code: "KeyR", ctrlKey: true, shiftKey: true });
+    expect(w.get(".options").text()).toContain("冲突");
+    await w
+      .get(".shortcut")
+      .trigger("keydown", { code: "KeyY", ctrlKey: true, shiftKey: true });
+    await w.get(".options .actions .primary").trigger("click");
+    expect(read().newSpace).toBe("Ctrl+Shift+Y");
+  } finally {
+    apply({ ...defaults });
+    w.unmount();
+  }
+});
+test("编辑器可保存参数类型并清除敏感默认值", async () => {
+  const w = await screen();
+  await w.get("[title=新增]").trigger("click");
+  await w.get("[aria-label=组名]").setValue("控件测试");
+  await w.get("textarea").setValue("echo $BE_PARAM_a $BE_PARAM_b");
+  await w.get(".param-row input").setValue("discard");
+  await w.get(".param-row select").setValue("secret");
+  await w.findAll(".param-row select")[1].setValue("bool");
+  await w.findAll(".editor .outline").at(-1)!.trigger("click");
+  await flushPromises();
+  expect(parse(raw).at(-1)?.controls).toEqual({
+    a: { kind: "secret" },
+    b: { kind: "bool" },
+  });
+  expect(raw).not.toContain("discard");
+  w.unmount();
+});
+
+test("WSL 文件选择器返回绝对路径，路径中空格保持不变", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({
+    path: "/home/test",
+    parent: "/home",
+    entries: [{ name: "中文 a.txt", dir: false }],
+    truncated: false,
+  });
+  const g = {
+    ...examples[0],
+    commands: ["echo $BE_PARAM_path"],
+    controls: { path: { kind: "file" } },
+  };
+  const w = mount(Preview, {
+    props: { trial: false, targets: [], groups: [g] },
+  });
+  await w.get(".binding .outline").trigger("click");
+  await flushPromises();
+  await w.get(".picker .scroll button").trigger("click");
+  expect(w.get(".binding input").element.value).toBe("/home/test/中文 a.txt");
+  w.unmount();
+});
+test("同名枚举取交集，类型冲突要求拆分", async () => {
+  const group = { ...examples[0], commands: ["echo $BE_PARAM_env"] };
+  const g = (options: string[]) => ({
+    ...group,
+    controls: { env: { kind: "choice", options } },
+  });
+  const w = mount(Preview, {
+    props: {
+      trial: false,
+      targets: [],
+      groups: [g(["test", "prod"]), g(["test", "debug"])],
+    },
+  });
+  expect(w.findAll(".binding option").map((x) => x.text())).toEqual([
+    "请选择",
+    "test",
+  ]);
+  w.unmount();
+  const mixed = mount(Preview, {
+    props: { trial: false, targets: [], groups: [g(["test"]), group] },
+  });
+  expect(mixed.text()).toContain("类型冲突");
+  mixed.unmount();
 });

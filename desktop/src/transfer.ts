@@ -117,11 +117,12 @@ export function pack(
       if (
         g.disabled?.length ||
         g.integers?.length ||
+        g.controls ||
         g.mode === "always" ||
         (g.mode === "inherit" && g.cwd !== "~")
       )
         throw Error(
-          g.name + " 含 v1 无法表达的禁用项、整数或目录策略，请使用 v2",
+          g.name + " 含 v1 无法表达的禁用项、参数控件或目录策略，请使用 v2",
         );
       delete g.id;
       delete g.folder;

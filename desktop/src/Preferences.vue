@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
-import { ArchiveRestore } from "lucide-vue-next";
+import {
+  actions,
+  shortcuts,
+  chord,
+  keyProblem,
+  type Action,
+} from "./shortcuts";
+import { ArchiveRestore, Keyboard } from "lucide-vue-next";
 import { ref, computed, reactive, watch } from "vue";
 import {
   Search,
@@ -19,6 +26,7 @@ const tabs = [
   "命令与参数",
   "历史与日志",
   "数据与备份",
+  "快捷键",
 ];
 const icons = [
   SlidersHorizontal,
@@ -27,6 +35,7 @@ const icons = [
   Play,
   History,
   ArchiveRestore,
+  Keyboard,
 ];
 const fields: {
   key: keyof Prefs;
@@ -36,6 +45,14 @@ const fields: {
   min?: number;
   max?: number;
 }[] = [
+  ...actions.map((key) => ({
+    key,
+    tab: 6,
+    name: shortcuts[key][0],
+    help: ["splitRight", "splitDown", "maximizePane"].includes(key)
+      ? "终端工作区"
+      : "全局",
+  })),
   {
     key: "auto",
     tab: 0,
@@ -148,6 +165,22 @@ function reset() {
     Object.assign(draft, { [f.key]: defaults[f.key] });
   note.value = "";
 }
+function recordKey(e: KeyboardEvent, k: Action) {
+  if (e.key === "Tab") return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "Escape") {
+    (e.target as HTMLElement).blur();
+    return;
+  }
+  if (["Backspace", "Delete"].includes(e.key)) draft[k] = "";
+  else if (chord(e)) draft[k] = chord(e);
+  else if (!["Control", "Alt", "Shift"].includes(e.key)) {
+    note.value = "请按 Ctrl + Shift 或 Ctrl + Alt 加字母或数字";
+    return;
+  }
+  note.value = keyProblem(draft);
+}
 function save() {
   try {
     apply(draft);
@@ -223,6 +256,10 @@ async function cleanup(execute = false) {
       </button>
     </div>
     <div class="pref-list">
+      <p v-if="visible.some((f) => f.tab === 6)">
+        点选右侧再按 Ctrl + Shift 或 Ctrl + Alt 加字母或数字。Delete 清空，Esc
+        结束。终端复制粘贴保留。编辑器内 Ctrl+S 保存。
+      </p>
       <small v-if="!visible.length">没有匹配项</small>
       <label v-for="f in visible" :key="f.key" class="row pref">
         <div class="spacer">
@@ -242,6 +279,14 @@ async function cleanup(execute = false) {
           :max="f.max"
           :aria-label="f.name"
           v-model.number="draft[f.key]"
+        />
+        <input
+          v-else-if="f.tab === 6"
+          class="shortcut"
+          readonly
+          :aria-label="f.name"
+          :value="draft[f.key] || '未绑定'"
+          @keydown="recordKey($event, f.key as Action)"
         />
         <input v-else v-model="draft.cwd" :aria-label="f.name" />
       </label>

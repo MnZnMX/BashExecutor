@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { vAutoSelect } from "./autofocus";
 import ContextMenu from "./ContextMenu.vue";
-import { computed, ref } from "vue";
+import { actions, chord } from "./shortcuts";
+import { computed, ref, onBeforeUnmount } from "vue";
 import {
   SquareTerminal,
   Plus,
@@ -335,6 +336,24 @@ function drag(names: string[]) {
   dragging.value = names;
   over.value = 0;
 }
+function leavePane(e: DragEvent, id: number) {
+  const pane = e.currentTarget as HTMLElement;
+  if (
+    over.value !== id ||
+    (e.relatedTarget instanceof Node && pane.contains(e.relatedTarget))
+  )
+    return;
+  const box = pane.getBoundingClientRect();
+  if (
+    !e.relatedTarget &&
+    e.clientX > box.left &&
+    e.clientX < box.right &&
+    e.clientY > box.top &&
+    e.clientY < box.bottom
+  )
+    return;
+  over.value = 0;
+}
 function hoverPane(e: DragEvent, p: Pane, drop = false) {
   if (
     !dragging.value.length ||
@@ -350,6 +369,35 @@ function hoverPane(e: DragEvent, p: Pane, drop = false) {
     drag([]);
   }
 }
+function keydown(e: KeyboardEvent) {
+  if (
+    e.defaultPrevented ||
+    document.querySelector(".shade,.menu-back") ||
+    (e.target as HTMLElement)?.closest?.(".risk") ||
+    (e.target as HTMLElement)?.closest?.(".shortcut")
+  )
+    return;
+  const combo = chord(e);
+  if (!combo) return;
+  const action = actions.find((k) => prefs[k] === combo);
+  if (!action) return;
+  if (
+    ["splitRight", "splitDown", "maximizePane"].includes(action) &&
+    (editing.value || !space.value)
+  )
+    return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.repeat) return;
+  if (action === "newSpace") add();
+  else if (action === "splitRight") add("x");
+  else if (action === "splitDown") add("y");
+  else if (action === "maximizePane" && space.value)
+    space.value.zoom = !space.value.zoom;
+  else library.value?.quick(action);
+}
+window.addEventListener("keydown", keydown, true);
+onBeforeUnmount(() => window.removeEventListener("keydown", keydown, true));
 if (prefs.auto) add();
 </script>
 
@@ -377,7 +425,7 @@ if (prefs.auto) add();
     </form>
   </div>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α10</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α11</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
     <div
@@ -454,7 +502,11 @@ if (prefs.auto) add();
       </button>
     </nav>
     <div id="pages" v-show="editing"></div>
-    <div class="workspace" v-show="!editing">
+    <div
+      class="workspace"
+      :class="{ dragging: dragging.length > 0 }"
+      v-show="!editing"
+    >
       <TerminalPane
         v-for="p in panes"
         :key="p.id"
@@ -465,7 +517,8 @@ if (prefs.auto) add();
           '松开预览 ' + dragging.length + ' 组 → ' + p.title + ' · ' + p.id
         "
         @dragover.capture="hoverPane($event, p)"
-        @dragleave="over === p.id && (over = 0)"
+        @dragenter.capture="hoverPane($event, p)"
+        @dragleave="leavePane($event, p.id)"
         @drop.capture="hoverPane($event, p, true)"
         :id="p.id"
         :title="p.title"

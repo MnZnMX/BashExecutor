@@ -1,5 +1,7 @@
+import { keyDefaults, keyProblem } from "./shortcuts";
 import { reactive, watchEffect } from "vue";
 export const defaults = {
+  ...keyDefaults,
   auto: true,
   cleanup: false,
   keepCount: 50,
@@ -25,6 +27,7 @@ export function valid(p: Prefs) {
     ) &&
     /^(~$|~?\/)/.test(p.cwd) &&
     !/[\p{C}]/u.test(p.cwd) &&
+    !keyProblem(p) &&
     range(p.keepCount, 1, 1000) &&
     range(p.keepDays, 1, 3650) &&
     range(p.font, 10, 30) &&
@@ -47,6 +50,7 @@ export function read() {
 }
 export const prefs = reactive<Prefs>(read());
 export function apply(p: Prefs) {
+  if (keyProblem(p)) throw Error(keyProblem(p));
   if (!valid(p)) throw Error("请检查目录、字号、回滚、超时和备份范围");
   localStorage.setItem(key, JSON.stringify(p));
   Object.assign(prefs, p);

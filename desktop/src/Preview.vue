@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { rule, check, options, labels as kinds } from "./controls";
+import WslPicker from "./WslPicker.vue";
 import ContextMenu from "./ContextMenu.vue";
 import { prefs } from "./preferences";
 import { useDrop } from "./drop";
@@ -19,7 +21,6 @@ import {
 import {
   parameters,
   enabled,
-  integer,
   modes,
   startPath,
   labels,
@@ -61,14 +62,28 @@ function instance(g: Group) {
 type Item = ReturnType<typeof instance>;
 const items = ref(props.groups.map(instance));
 const record = ref(props.recording ?? prefs.record);
-const privateJob = computed(() =>
-  items.value.some((x) =>
-    x.commands.some((c) =>
-      /password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|密码|密钥|口令/i.test(
-        c,
+// Set the live property only. A bound value attribute would serialize credentials into markup.
+const vFieldValue = (el: HTMLInputElement, binding: { value: string }) => {
+  if (el.value !== binding.value) el.value = binding.value;
+};
+const protectedKeys = new Set(
+  items.value.flatMap((x) =>
+    x.fields
+      .filter((f) => rule(x.g, f.key).kind === "secret")
+      .map((f) => f.key),
+  ),
+);
+const picker = ref<{ id: string; dir: boolean; path: string }>();
+const privateJob = computed(
+  () =>
+    protectedKeys.size > 0 ||
+    items.value.some((x) =>
+      x.commands.some((c) =>
+        /password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|密码|密钥|口令/i.test(
+          c,
+        ),
       ),
     ),
-  ),
 );
 const target = ref(
   !props.bindings && props.targets.some((t) => t.id === props.active && !t.done)
@@ -111,18 +126,19 @@ const entries = computed(() => {
           .filter((v): v is string => typeof v === "string"),
       ),
     ];
-    const numeric = uses.map((x) => !!x.g.integers?.includes(key));
+    const rules = uses.map((x) => rule(x.g, key)),
+      first = rules[0];
+    const secret = protectedKeys.has(key);
     const value = typed.get(id) ?? defaults[0] ?? "";
-    const conflict = new Set(numeric).size > 1;
+    const choices = options(first).filter((v) =>
+      rules.every((r) => options(r).includes(v)),
+    );
+    const conflict =
+      rules.some((r) => r.kind !== first.kind) ||
+      (["choice", "bool"].includes(first.kind) && !choices.length);
     const error = conflict
       ? "类型冲突，请拆分"
-      : !value.trim()
-        ? "必填"
-        : /[\p{C}\p{Zl}\p{Zp}]/u.test(value)
-          ? "含不可打印字符"
-          : numeric[0] && !integer.test(value)
-            ? "请输入整数"
-            : "";
+      : rules.map((r) => check(r, value)).find(Boolean) || "";
     const source = typed.has(id)
       ? "本次输入"
       : defaults.length
@@ -138,7 +154,10 @@ const entries = computed(() => {
       value,
       error,
       source,
-      numeric: numeric[0],
+      kind: first.kind,
+      secret,
+      choices,
+      conflict,
     };
   });
 });
@@ -168,7 +187,8 @@ if (props.bindings) {
         typed.get(shared) !== value ||
         items.value
           .find((x) => x.fields.some((f) => f.key === k))
-          ?.g.integers?.includes(k) !== item.g.integers?.includes(k)
+          ?.g.integers?.includes(k) !== item.g.integers?.includes(k) ||
+        protectedKeys.has(k)
       ) {
         const id = item.id + ":" + k;
         split.add(id);
@@ -213,11 +233,15 @@ function tokens(x: Item, c: string) {
     parts.push({ text: c.slice(pos, m.index) });
     parts.push({
       id: e.id,
-      text: expanded.value ? e.value || "〈未填写〉" : m[0],
+      text: expanded.value
+        ? e.secret
+          ? "••••••"
+          : e.value || "〈未填写〉"
+        : m[0],
       tip: [
         e.label + " · BE_PARAM_" + e.key,
-        "当前值：" + (e.value || "未填写"),
-        "默认值：" + (x.g.params?.[e.key] ?? "无"),
+        "当前值：" + (e.secret ? "••••••" : e.value || "未填写"),
+        "默认值：" + (e.secret ? "隐藏" : (x.g.params?.[e.key] ?? "无")),
         "来源：" + e.source,
         "关联组：" + e.uses.map((t) => t.g.name).join("、"),
       ].join("\n"),
@@ -293,6 +317,19 @@ function instanceMenu(e: MouseEvent, i: number) {
 <template>
   <section class="studio preview">
     <ContextMenu ref="menu" />
+    <WslPicker
+      v-if="picker"
+      :path="picker.path"
+      :dir="picker.dir"
+      @close="picker = undefined"
+      @choose="
+        (path) => {
+          if (picker) typed.set(picker.id, path);
+          picker = undefined;
+          problem = '';
+        }
+      "
+    />
     <div class="row page-head">
       <ListOrdered />
       <div class="spacer">
@@ -446,13 +483,30 @@ function instanceMenu(e: MouseEvent, i: number) {
         <p v-if="!entries.length">本批无需输入参数</p>
         <div class="binding" v-for="e in entries" :key="e.id">
           <div class="row">
-            <b>{{ e.label }}</b><small>{{ e.numeric ? "整数" : "文本" }}</small
+            <b>{{ e.label }}</b><small>{{ kinds[e.kind] }}</small
             ><em v-if="e.uses.length > 1">{{ e.uses.length }} 组共用</em>
           </div>
-          <input
+          <select
+            v-if="!e.secret && ['bool', 'choice'].includes(e.kind)"
             :aria-label="e.label"
             :data-id="e.id"
             :value="e.value"
+            @change="
+              typed.set(e.id, ($event.target as HTMLSelectElement).value);
+              problem = '';
+            "
+          >
+            <option value="">请选择</option>
+            <option v-for="o in e.choices" :value="o">{{ o }}</option>
+          </select>
+          <input
+            v-else
+            :type="e.secret ? 'password' : 'text'"
+            autocomplete="off"
+            :spellcheck="false"
+            :aria-label="e.label"
+            :data-id="e.id"
+            v-field-value="e.value"
             @input="
               typed.set(e.id, ($event.target as HTMLInputElement).value);
               problem = '';
@@ -460,6 +514,19 @@ function instanceMenu(e: MouseEvent, i: number) {
             @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
             placeholder="必填"
           />
+          <button
+            class="outline"
+            v-if="!e.secret && ['file', 'dir'].includes(e.kind)"
+            @click="
+              picker = {
+                id: e.id,
+                dir: e.kind === 'dir',
+                path: e.value || dest?.path || '~',
+              }
+            "
+          >
+            浏览 WSL
+          </button>
           <small :class="{ warn: e.error }">{{ e.error || e.source }}</small>
           <p v-if="e.defaults.length > 1" class="warn">
             默认值不同，预填首个已设置值。
@@ -467,7 +534,7 @@ function instanceMenu(e: MouseEvent, i: number) {
           <div class="row" v-for="x in e.uses" :key="x.id">
             <small class="spacer"
               >{{ items.indexOf(x) + 1 }} · {{ x.g.name }}　{{
-                x.g.params?.[e.key] ?? "无默认值"
+                e.secret ? "不显示默认值" : (x.g.params?.[e.key] ?? "无默认值")
               }}</small
             >
             <button v-if="e.uses.length > 1" @click="separate(x, e.key)">

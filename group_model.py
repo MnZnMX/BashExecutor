@@ -1,4 +1,5 @@
 """Shared CLI and desktop group validation, parameter detection and safety policy."""
+import math
 import re
 
 RISK = re.compile(
@@ -40,13 +41,55 @@ def parameter_labels(commands):
     return labels
 
 
+def check_control(rule, value=None):
+    if not isinstance(rule, dict):
+        raise ValueError("参数控件无效")
+    kind = rule.get("kind")
+    if kind not in ("text","int","decimal","choice","bool","file","dir","secret"):
+        raise ValueError("参数类型无效")
+    numeric = kind in ("int","decimal")
+    allowed = {"kind"} | ({"min","max"} if numeric else {"options"} if kind == "choice" else set())
+    if set(rule) - allowed:
+        raise ValueError("控件设置无效")
+    lo, hi = rule.get("min"), rule.get("max")
+    for field in ("min","max"):
+        if field in rule:
+            n = rule[field]
+            if type(n) not in (float,int) or not -1.7976931348623157e308 <= n <= 1.7976931348623157e308 or (
+                    kind=="int" and (n != int(n) or abs(n)>9007199254740991)):
+                raise ValueError("数值范围无效")
+    if lo is not None and hi is not None and lo > hi:
+        raise ValueError("最小值不能大于最大值")
+    choices = rule.get("options") if kind=="choice" else ["true","false"]
+    if not isinstance(choices,list) or not choices or any(
+            not isinstance(x,str) or not x.strip() or not x.isprintable() for x in choices) or len(choices)!=len(set(choices)):
+        raise ValueError("选项无效")
+    if value is None:
+        return
+    if kind in ("bool","choice") and value not in choices:
+        raise ValueError("请从指定选项中选择")
+    if kind in ("file","dir") and not value.startswith("/"):
+        raise ValueError("请输入 WSL 绝对路径")
+    if numeric:
+        pattern = r"[+-]?[0-9]+" if kind=="int" else r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
+        if not re.fullmatch(pattern,value):
+            raise ValueError("数值格式无效")
+        x = float(value)
+        if not math.isfinite(x) or (lo is not None and x < lo) or (hi is not None and x > hi):
+            raise ValueError("数值超出范围")
+
+
+def sensitive(group):
+    return any(r["kind"]=="secret" for r in group.get("controls",{}).values())
+
+
 def validate(groups):
     if not isinstance(groups, list):
         raise ValueError("顶层必须为数组")
     ids = set()
     names = set()
     for g in groups:
-        if not isinstance(g, dict) or set(g) - {"params","mode","disabled","notes","integers","id","folder","favorite"} != {"name", "commands", "cwd", "timeout"}:
+        if not isinstance(g, dict) or set(g) - {"params","mode","disabled","notes","integers","id","folder","favorite","controls"} != {"name", "commands", "cwd", "timeout"}:
             raise ValueError("命令组字段错误，参见 README")
         if not isinstance(g["commands"], list) or not g["commands"]:
             raise ValueError("至少需要一条命令")
@@ -84,6 +127,13 @@ def validate(groups):
         for value in params.values():
             if not isinstance(value, str) or not value.strip() or not value.isprintable():
                 raise ValueError("参数默认值必须是非空的单行字符串")
+        controls = g.get("controls", {})
+        if not isinstance(controls,dict) or set(controls) - set(parameter_names(g["commands"])) or set(controls).intersection(integers):
+            raise ValueError("参数控件引用无效")
+        for key, rule in controls.items():
+            check_control(rule, params.get(key))
+            if rule["kind"]=="secret" and key in params:
+                raise ValueError("敏感参数禁止保存默认值")
         if not g["cwd"].startswith(("/", "~/")) and g["cwd"] != "~":
             raise ValueError("请输入绝对路径或 ~/ 路径")
         if type(g["timeout"]) is not int or not 1 <= g["timeout"] <= 86400:
@@ -100,5 +150,6 @@ def enabled_group(group):
         raise ValueError(group["name"] + " 没有启用的命令")
     keys = parameter_names(commands)
     return dict(group, commands=commands, disabled=[], notes=[""]*len(commands),
+                controls={k:r for k,r in group.get("controls",{}).items() if k in keys},
                 integers=[k for k in group.get("integers",[]) if k in keys],
                 params={k:v for k,v in group.get("params",{}).items() if k in keys})

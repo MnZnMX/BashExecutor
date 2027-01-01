@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WslPicker from "./WslPicker.vue";
 import ContextMenu from "./ContextMenu.vue";
 import { prefs } from "./preferences";
 import { useDrop } from "./drop";
@@ -53,10 +54,30 @@ const name = ref(props.group.name),
   mode = ref(props.group.mode ?? "new"),
   cwd = ref(props.group.cwd),
   timeout = ref(props.group.timeout);
+const browseKey = ref("");
 const defaults = ref<Record<string, string>>(
   Object.assign(Object.create(null), props.group.params),
 );
-const integers = ref(new Set(props.group.integers));
+import { rule, labels, options, type Kind, type Rule } from "./controls";
+const rules = ref<Record<string, Rule>>(
+  Object.assign(
+    Object.create(null),
+    Object.fromEntries(
+      parameters([props.group]).map((p) => [p.key, rule(props.group, p.key)]),
+    ),
+  ),
+);
+function config(k: string): Rule {
+  return rules.value[k] ?? { kind: "text" };
+}
+function typeChange(k: string, kind: Kind) {
+  rules.value[k] = { kind };
+  if (["secret", "bool", "choice"].includes(kind)) delete defaults.value[k];
+}
+function bound(k: string, key: "min" | "max", v: string) {
+  if (v === "") delete rules.value[k][key];
+  else rules.value[k][key] = Number(v);
+}
 const settings = ref(prefs.settings),
   bottom = ref(prefs.bottom),
   problem = ref(""),
@@ -72,7 +93,7 @@ const state = computed(() =>
     timeout.value,
     rows.value,
     defaults.value,
-    [...integers.value],
+    rules.value,
   ]),
 );
 const baseline = ref(state.value);
@@ -106,10 +127,17 @@ function submit(trial = false, exit = false) {
       .filter((p) => defaults.value[p.key]?.trim())
       .map((p) => [p.key, defaults.value[p.key]]);
     if (pairs.length) g.params = Object.fromEntries(pairs);
-    const numeric = fields.value
-      .filter((p) => integers.value.has(p.key))
-      .map((p) => p.key);
-    if (numeric.length) g.integers = numeric;
+    const custom = fields.value.filter((p) => config(p.key).kind !== "text");
+    const simple = custom.filter(
+      (p) =>
+        config(p.key).kind === "int" &&
+        config(p.key).min === undefined &&
+        config(p.key).max === undefined,
+    );
+    if (simple.length) g.integers = simple.map((p) => p.key);
+    const other = custom.filter((p) => !simple.includes(p));
+    if (other.length)
+      g.controls = Object.fromEntries(other.map((p) => [p.key, config(p.key)]));
     validate([g]);
     if (trial) {
       if (!enabled(g).length) throw Error("请至少启用一条命令");
@@ -252,9 +280,21 @@ function rowMenu(e: MouseEvent, i: number) {
   <section
     :inert="busy"
     class="studio editor"
-    @keydown.ctrl.s.prevent="submit()"
+    @keydown.ctrl.s.exact.prevent="!browseKey && submit()"
   >
     <ContextMenu ref="menu" />
+    <WslPicker
+      v-if="browseKey"
+      :dir="config(browseKey).kind === 'dir'"
+      :path="defaults[browseKey] || path || '~'"
+      @close="browseKey = ''"
+      @choose="
+        (v) => {
+          defaults[browseKey] = v;
+          browseKey = '';
+        }
+      "
+    />
     <div class="row page-head">
       <Pencil />
       <div class="spacer">
@@ -369,20 +409,76 @@ function rowMenu(e: MouseEvent, i: number) {
             <label :title="'BE_PARAM_' + p.key">{{ p.label }}</label>
             <select
               :aria-label="p.key + ' 类型'"
-              :value="integers.has(p.key) ? 'int' : 'text'"
+              :value="config(p.key).kind"
               @change="
-                integers.has(p.key)
-                  ? integers.delete(p.key)
-                  : integers.add(p.key)
+                typeChange(
+                  p.key,
+                  ($event.target as HTMLSelectElement).value as Kind,
+                )
               "
             >
-              <option value="text">文本</option>
-              <option value="int">整数</option>
+              <option v-for="(title, k) in labels" :value="k">
+                {{ title }}
+              </option>
             </select>
+            <small v-if="config(p.key).kind === 'secret'" class="warn"
+              >仅运行时输入 · 禁止默认值与日志</small
+            >
+            <select
+              v-else-if="['choice', 'bool'].includes(config(p.key).kind)"
+              :aria-label="p.key + ' 默认值'"
+              :value="defaults[p.key] ?? ''"
+              @change="
+                defaults[p.key] = ($event.target as HTMLSelectElement).value
+              "
+            >
+              <option value="">不设默认值</option>
+              <option v-for="o in options(config(p.key))" :value="o">
+                {{ o }}
+              </option>
+            </select>
+            <div
+              v-else-if="['dir', 'file'].includes(config(p.key).kind)"
+              class="row path-field"
+            >
+              <input
+                :aria-label="p.key + ' 默认值'"
+                v-model="defaults[p.key]"
+                placeholder="WSL 绝对路径"
+              /><button @click="browseKey = p.key">浏览</button>
+            </div>
             <input
+              v-else
               :aria-label="p.key + ' 默认值'"
               v-model="defaults[p.key]"
               placeholder="默认值 · 留空必填"
+            />
+            <div
+              v-if="['int', 'decimal'].includes(config(p.key).kind)"
+              class="row limits"
+            >
+              <input
+                v-for="key in ['min', 'max'] as const"
+                type="number"
+                :placeholder="
+                  key === 'min' ? '最小值（可选）' : '最大值（可选）'
+                "
+                :value="config(p.key)[key]"
+                @input="
+                  bound(p.key, key, ($event.target as HTMLInputElement).value)
+                "
+              />
+            </div>
+            <input
+              class="limits"
+              v-if="config(p.key).kind === 'choice'"
+              placeholder="候选值用英文逗号分隔"
+              :value="config(p.key).options?.join(',')"
+              @change="
+                rules[p.key].options = ($event.target as HTMLInputElement).value
+                  .split(',')
+                  .map((x) => x.trim())
+              "
             />
           </div>
         </div>

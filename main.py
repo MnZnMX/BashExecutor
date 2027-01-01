@@ -96,6 +96,8 @@ def edit(old=None):
             if not names:
                 say(YELLOW, "请先在命令中加入 $BE_PARAM_名称。")
             for name in names:
+                if old.get("controls",{}).get(name,{}).get("kind")=="secret":
+                    continue
                 value = ask(f"{names[name]} 默认值（回车保留，- 清除并设为必填）：")
                 if value == "-":
                     defaults.pop(name, None)
@@ -111,6 +113,8 @@ def edit(old=None):
                 result["disabled"] = [i for i,f in enumerate(flags) if f]
             if any(notes):
                 result["notes"] = notes
+            if old.get("controls"):
+                result["controls"] = {k:r for k,r in old["controls"].items() if k in names}
             if old.get("integers"):
                 result["integers"] = [k for k in old["integers"] if k in names]
             return validate([result])[0]

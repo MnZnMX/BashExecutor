@@ -2,6 +2,7 @@
 import { vAutoSelect } from "./autofocus";
 import ContextMenu from "./ContextMenu.vue";
 import { computed, ref, nextTick } from "vue";
+import SchemeManager from "./SchemeManager.vue";
 import Transfer from "./Transfer.vue";
 import { folders, checkFolder, inside } from "./groups";
 import {
@@ -280,7 +281,10 @@ function closeOptions() {
   if (activePage.value === -2) terminal();
 }
 const dirty = computed(
-  () => !!optionsView.value?.count || pages.value.some((p) => p.dirty),
+  () =>
+    !!manager.value ||
+    !!optionsView.value?.count ||
+    pages.value.some((p) => p.dirty),
 );
 const historyOpen = ref(false);
 function history() {
@@ -303,7 +307,36 @@ function review(job: Job) {
     record: job.record,
   });
 }
-defineExpose({ dropGroups, options, activePage, dirty, terminal, review });
+const searchInput = ref<HTMLInputElement>();
+function quick(action: string) {
+  if (action === "showHistory") history();
+  if (action === "showSettings") options();
+  if (action === "findGroup" || action === "showPlans") {
+    if ([-1, -2].includes(activePage.value)) terminal();
+    if (action === "findGroup")
+      nextTick(() => {
+        searchInput.value?.focus();
+        searchInput.value?.select();
+      });
+    else shelf.value = true;
+  }
+  if (action === "previewGroups") {
+    if (!chosen.value.length) {
+      notice.value = "请先勾选命令组";
+      return;
+    }
+    showPreview(chosen.value);
+  }
+}
+defineExpose({
+  quick,
+  dropGroups,
+  options,
+  activePage,
+  dirty,
+  terminal,
+  review,
+});
 function activate(id: number) {
   activePage.value = id;
   nextTick(() =>
@@ -633,6 +666,29 @@ function dropGroups(names: string[], target: number) {
   if (list.length !== names.length) return;
   showPreview(list, false, target);
 }
+const manager = ref<{ source?: Scheme; copy: boolean }>();
+function manage(source?: Scheme, copy = false) {
+  error.value = "";
+  manager.value = { source, copy };
+}
+async function updateScheme(list: Group[], plans: Scheme[]) {
+  if (await save(list, false, dirs.value, plans)) {
+    for (const p of pages.value)
+      if (p.source && !p.source.id) {
+        const id = list.find((g) => g.name === p.source!.name)?.id;
+        if (id) p.source.id = id;
+      }
+    manager.value = undefined;
+  }
+}
+function schemeMenu(e: MouseEvent, s: Scheme) {
+  menu.value?.show(e, [
+    ["打开预览", () => loadPlan(s)],
+    ["编辑方案", () => manage(s)],
+    ["复制方案", () => manage(s, true)],
+    ["删除方案", () => removePlan(s)],
+  ]);
+}
 const saving = ref<{ page: Page; steps: DraftStep[] }>(),
   planName = ref("");
 function storePlan(page: Page, steps: DraftStep[]) {
@@ -741,8 +797,16 @@ function affected(name: string) {
     </button>
   </div>
   <div v-if="shelf" class="scheme-list">
+    <button title="新建方案" :disabled="busy || !loaded" @click="manage()">
+      <Plus />新建方案
+    </button>
     <small v-if="!schemes.length">在批量预览中点「保存方案」</small>
-    <div v-for="s in schemes" :key="s.name" class="row tools">
+    <div
+      v-for="s in schemes"
+      @contextmenu="schemeMenu($event, s)"
+      :key="s.name"
+      class="row tools"
+    >
       <button
         class="spacer ellipsis"
         :class="{ warn: resolvePlan(s).includes(undefined) }"
@@ -757,11 +821,15 @@ function affected(name: string) {
           resolvePlan(s).includes(undefined) ? " · 失效" : ""
         }}
       </button>
-      <button title="删除方案" @click="removePlan(s)"><Trash2 /></button>
+      <button title="编辑方案" @click="manage(s)"><Pencil /></button
+      ><button title="删除方案" @click="removePlan(s)"><Trash2 /></button>
     </div>
   </div>
   <label class="search"
-    ><Search /><input v-model="query" placeholder="搜索名称、目录或命令"
+    ><Search /><input
+      ref="searchInput"
+      v-model="query"
+      placeholder="搜索名称、目录或命令"
   /></label>
   <div class="row tools">
     <button
@@ -1047,6 +1115,18 @@ function affected(name: string) {
     </template>
   </Teleport>
   <Teleport to="body">
+    <SchemeManager
+      v-if="manager"
+      :source="manager.source"
+      :copy="manager.copy"
+      :groups="groups"
+      :plans="schemes"
+      :selected="chosen"
+      :busy="busy"
+      :error="error"
+      @save="updateScheme"
+      @close="manager = undefined"
+    />
     <div
       class="shade"
       v-if="saving"

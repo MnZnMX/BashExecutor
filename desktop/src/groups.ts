@@ -1,3 +1,4 @@
+import { type Rule, validateControls } from "./controls";
 export type Group = {
   favorite?: boolean;
   id?: string;
@@ -5,6 +6,7 @@ export type Group = {
   mode?: "inherit" | "new" | "always";
   disabled?: number[];
   notes?: string[];
+  controls?: Record<string, Rule>;
   integers?: string[];
   name: string;
   cwd: string;
@@ -131,6 +133,7 @@ export function validate(list: Group[]) {
             "notes",
             "disabled",
             "integers",
+            "controls",
           ].includes(k),
       )
     )
@@ -197,6 +200,7 @@ export function validate(list: Group[]) {
         ))
     )
       throw Error("参数默认值须为命令中引用的非空字符串");
+    validateControls(g, keys);
   }
   return list;
 }

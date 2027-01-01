@@ -1366,3 +1366,61 @@ aside > h2 {
   z-index: 14;
   overflow-wrap: anywhere;
 }
+
+.limits {
+  grid-column: 2/-1;
+  min-width: 0;
+}
+.limits input,
+.manager select,
+.picker .row input {
+  min-width: 0;
+  flex: 1;
+}
+.binding select {
+  width: 100%;
+  padding: 7px;
+}
+.picker,
+.manager {
+  gap: 12px;
+}
+.picker .scroll,
+.manager .scroll {
+  max-height: 45vh;
+  overflow: auto;
+}
+.picker button {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.scheme-row {
+  padding: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.manager .scheme-row label {
+  display: inline-flex;
+  margin: 6px 12px 0 0;
+  gap: 4px;
+}
+.pref input.shortcut {
+  width: 170px;
+  cursor: pointer;
+  text-align: center;
+}
+.scheme-list {
+  max-height: 180px;
+}
+
+/* Keep the panel itself as a stable drag target across xterm canvases and headers. */
+.workspace.dragging .pane * {
+  pointer-events: none !important;
+}
+
+.path-field input {
+  min-width: 0;
+  flex: 1;
+}
+.path-field button {
+  flex: none;
+}
