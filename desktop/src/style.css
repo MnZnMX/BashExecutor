@@ -1177,3 +1177,76 @@ aside > h2 {
 .contrast .bad {
   color: #ff9b9b;
 }
+
+.transfer .stack {
+  gap: 10px;
+  padding: 6px 10px;
+  min-width: 0;
+}
+.transfer .stack + .stack {
+  border-left: 1px solid var(--line);
+  padding-left: 18px;
+}
+.transfer .choice {
+  border-bottom: 1px solid var(--line);
+  padding: 7px 0;
+}
+.transfer select {
+  max-width: 100%;
+}
+.transfer .choice select {
+  width: 105px;
+}
+.transfer .option {
+  padding: 8px 2px;
+}
+.transfer .difference pre {
+  margin: 5px 0;
+}
+.transfer .actions,
+.transfer .page-head,
+.transfer .choice,
+.transfer .strip {
+  flex-wrap: wrap;
+}
+.transfer input[hidden] {
+  display: none !important;
+}
+.transfer .stack > input,
+.transfer .stack > label input:not([type="checkbox"]) {
+  width: 100%;
+}
+.transfer .scroll {
+  scrollbar-width: thin;
+}
+.transfer .choice .ellipsis {
+  min-width: 76px;
+}
+.branch {
+  padding: 5px 0;
+}
+.branch svg {
+  vertical-align: middle;
+}
+.branch button:first-child svg {
+  color: #d8b67f;
+}
+.live-library .entry .tools button {
+  padding: 4px;
+}
+@media (max-width: 1040px) {
+  .transfer .studio-body {
+    display: block;
+    overflow: auto;
+  }
+  .transfer .stack + .stack {
+    border: 0;
+    padding-left: 10px;
+  }
+  .live-library .entry .tools button {
+    padding: 2px;
+  }
+  .live-library .tools {
+    flex-wrap: wrap;
+  }
+}

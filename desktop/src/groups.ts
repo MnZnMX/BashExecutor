@@ -1,4 +1,6 @@
 export type Group = {
+  id?: string;
+  folder?: string;
   mode?: "inherit" | "new" | "always";
   disabled?: number[];
   notes?: string[];
@@ -107,6 +109,7 @@ const printable = (s: unknown) =>
   typeof s === "string" && s.trim() && !/[\p{C}\p{Zl}\p{Zp}]/u.test(s);
 export function validate(list: Group[]) {
   if (!Array.isArray(list)) throw Error("JSON 顶层必须是数组");
+  const ids = new Set<string>();
   const names = new Set<string>();
   for (const g of list) {
     if (
@@ -116,6 +119,8 @@ export function validate(list: Group[]) {
         (k) =>
           ![
             "name",
+            "id",
+            "folder",
             "cwd",
             "timeout",
             "commands",
@@ -128,6 +133,16 @@ export function validate(list: Group[]) {
       )
     )
       throw Error("请填写有效名称并使用 CLI v1 格式");
+    if (g.folder !== undefined) checkFolder(g.folder);
+    if (g.id !== undefined) {
+      if (
+        typeof g.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,80}$/.test(g.id) ||
+        ids.has(g.id)
+      )
+        throw Error("无效或重复的命令组 ID");
+      ids.add(g.id);
+    }
     if (names.has(g.name)) throw Error("名称重复：" + g.name);
     names.add(g.name);
     if (!printable(g.cwd) || !/^(\/|~\/|~$)/.test(g.cwd))
@@ -227,3 +242,25 @@ export function describe(s: Status) {
   if (s.paused && s.phase === "ready") return "已暂停";
   return labels[s.phase];
 }
+
+export function checkFolder(path: string) {
+  if (
+    !printable(path) ||
+    path.includes("\\") ||
+    path
+      .split("/")
+      .some((p) => !p.trim() || p.trim() !== p || p === "." || p === "..")
+  )
+    throw Error("文件夹请使用非空名称，多级用 / 分隔");
+}
+export function folders(list: Group[], extra: string[] = []) {
+  const dirs = new Set<string>();
+  for (const path of [...extra, ...list.map((g) => g.folder || "")]) {
+    if (!path) continue;
+    const parts = path.split("/");
+    parts.forEach((_, i) => dirs.add(parts.slice(0, i + 1).join("/")));
+  }
+  return [...dirs].sort((a, b) => a.localeCompare(b, "zh-CN"));
+}
+export const inside = (s: string, path: string) =>
+  s === path || s.startsWith(path + "/");

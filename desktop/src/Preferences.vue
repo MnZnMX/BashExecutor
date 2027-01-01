@@ -63,7 +63,7 @@ const fields: {
     key: "scroll",
     tab: 2,
     name: "终端回滚行数",
-    help: "100–50000 行，仅影响新终端",
+    help: "终端滚动后，向上翻看时最多保留多少行旧输出。设为 10000 就能回看最近 10000 行。范围 100–50000，仅对新终端生效，不影响日志。",
     min: 100,
     max: 50000,
   },
@@ -139,8 +139,10 @@ function save() {
       </button>
     </Teleport>
     <div class="row page-head">
-      <b class="spacer">{{ query ? "搜索结果" : tabs[page] }}</b
-      ><button class="outline" @click="reset">
+      <b class="spacer">{{ query ? "搜索结果" : tabs[page] }}</b><button
+        class="outline"
+        @click="reset"
+      >
         {{ query ? "恢复匹配项默认值" : "恢复本页默认值" }}
       </button>
     </div>
@@ -171,8 +173,7 @@ function save() {
     <div class="row actions">
       <span class="warn spacer">{{
         note || (count ? count + " 项未保存" : "已保存")
-      }}</span
-      ><button
+      }}</span><button
         class="outline"
         @click="
           Object.assign(draft, prefs);

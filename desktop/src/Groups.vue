@@ -1,5 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, nextTick } from "vue";
+import Transfer from "./Transfer.vue";
+import { folders, checkFolder, inside } from "./groups";
+import {
+  Folder,
+  FolderPlus,
+  FolderInput,
+  ArchiveRestore,
+  ArrowRightLeft,
+} from "lucide-vue-next";
 import Preferences from "./Preferences.vue";
 import { prefs } from "./preferences";
 import { Settings } from "lucide-vue-next";
@@ -59,7 +68,7 @@ const busy = ref(false),
 let revision = "";
 const filtered = computed(() =>
   groups.value.filter((g) =>
-    [g.name, g.cwd, ...g.commands]
+    [g.name, g.folder || "", g.cwd, ...g.commands]
       .join(" ")
       .toLowerCase()
       .includes(query.value.toLowerCase()),
@@ -70,7 +79,137 @@ const chosen = computed(() =>
     .map((n) => groups.value.find((g) => g.name === n)!)
     .filter(Boolean),
 );
-const modal = ref<"import" | "delete" | "export" | "">("");
+const modal = ref<"delete" | "folder" | "">("");
+const extra = ref<string[]>([]);
+try {
+  const stored = JSON.parse(localStorage.getItem("be.folders") || "[]");
+  stored.forEach(checkFolder);
+  extra.value = stored;
+} catch {}
+const dirs = computed(() => folders(groups.value, extra.value));
+const collapsed = ref(new Set<string>());
+const tree = computed(() =>
+  ["", ...dirs.value]
+    .filter((path) => {
+      if (query.value)
+        return (
+          !path || filtered.value.some((g) => inside(g.folder || "", path))
+        );
+      return ![...collapsed.value].some((c) => path.startsWith(c + "/"));
+    })
+    .map((path) => ({
+      path,
+      items: filtered.value.filter((g) => (g.folder || "") === path),
+    })),
+);
+const folderOp = ref(""),
+  folderValue = ref(""),
+  moving = ref<string[]>([]);
+function folderDialog(op: string, path = "", names: string[] = []) {
+  folderOp.value = op;
+  original.value = path;
+  folderValue.value = path;
+  moving.value = names;
+  modal.value = "folder";
+  error.value = "";
+}
+async function updateFolder() {
+  try {
+    const old = original.value,
+      op = folderOp.value;
+    const path =
+      op === "删除文件夹"
+        ? old.split("/").slice(0, -1).join("/")
+        : folderValue.value.trim();
+    if (path || op === "新建文件夹" || op === "重命名文件夹") checkFolder(path);
+    if (
+      (op === "新建文件夹" || op === "重命名文件夹") &&
+      dirs.value.includes(path)
+    )
+      throw Error("文件夹已存在");
+    if (op === "重命名文件夹" && path.startsWith(old + "/"))
+      throw Error("不能移动到自身子目录");
+    const rewrite = (x: string) =>
+      inside(x, old)
+        ? [path, x.slice(old.length + 1)].filter(Boolean).join("/")
+        : x;
+    const previousDirs = dirs.value.slice();
+    const next = groups.value.map((g) => {
+      const folder =
+        op === "移动命令组"
+          ? moving.value.includes(g.name)
+            ? path
+            : g.folder
+          : old
+            ? rewrite(g.folder || "")
+            : g.folder;
+      if ((g.folder || "") === (folder || "")) return g;
+      const copy = { ...g };
+      if (folder) copy.folder = folder;
+      else delete copy.folder;
+      return copy;
+    });
+    if (
+      pages.value.some(
+        (p) =>
+          p.dirty &&
+          p.source &&
+          next.some(
+            (g, i) => g !== groups.value[i] && g.name === p.source!.name,
+          ),
+      )
+    )
+      throw Error("请先保存或关闭待移动组的编辑草稿");
+    if (next.some((g, i) => g !== groups.value[i]) && !(await save(next)))
+      return;
+    const retained =
+      op === "移动命令组"
+        ? previousDirs
+        : old
+          ? previousDirs.map(rewrite)
+          : previousDirs;
+    extra.value = [...new Set([...retained, path].filter(Boolean))];
+    localStorage.setItem("be.folders", JSON.stringify(extra.value));
+    collapsed.value.clear();
+    modal.value = "";
+  } catch (e) {
+    fail(e);
+  }
+}
+const mode = ref(""),
+  generation = ref(0);
+function transfer(m: string) {
+  mode.value = m;
+  error.value = "";
+  activate(-3);
+}
+function closeTransfer() {
+  mode.value = "";
+  if (activePage.value === -3) terminal();
+}
+async function applyTransfer(next: Group[], restore: boolean) {
+  if (
+    pages.value.some(
+      (p) =>
+        p.dirty &&
+        p.source &&
+        !next.some(
+          (g) =>
+            g.name === p.source!.name &&
+            JSON.stringify(g) === JSON.stringify(p.source),
+        ),
+    )
+  ) {
+    error.value = "正在编辑即将被替换的命令组，请先保存或关闭该草稿";
+    return;
+  }
+  if (await save(next, restore)) {
+    closeTransfer();
+    selected.value = [];
+    collapsed.value.clear();
+    query.value = "";
+  }
+}
 const original = ref("");
 type Page = {
   id: number;
@@ -151,9 +290,6 @@ function requestClose(p: Page) {
     closing.value = p.id;
   } else closePage(p.id);
 }
-const file = ref<HTMLInputElement>();
-const imported = ref<Group[]>([]),
-  include = ref<number[]>([]);
 function fail(e: unknown) {
   error.value = String(e);
 }
@@ -162,12 +298,14 @@ async function reload() {
     error.value = "";
     busy.value = true;
     const raw = await invoke<string>("read_groups");
-    groups.value = raw ? parse(raw) : examples;
     revision = raw;
+    generation.value++;
+    groups.value = raw ? parse(raw) : examples;
     selected.value = [];
     loaded.value = true;
     notice.value = raw ? "" : "未找到个人配置，显示示例。首次保存将创建文件。";
   } catch (e) {
+    groups.value = [];
     loaded.value = false;
     fail(e);
   } finally {
@@ -175,8 +313,8 @@ async function reload() {
   }
 }
 void reload();
-async function save(next: Group[]) {
-  if (busy.value || !loaded.value) return;
+async function save(next: Group[], restore = false) {
+  if (busy.value || (!loaded.value && !restore)) return;
   try {
     busy.value = true;
     const previous = revision;
@@ -185,6 +323,19 @@ async function save(next: Group[]) {
       groups: validate(next),
     });
     groups.value = parse(revision);
+    loaded.value = true;
+    generation.value++;
+    for (const p of [...pages.value]) {
+      if (!p.source || p.dirty) continue;
+      const now = groups.value.find((g) => g.name === p.source!.name);
+      if (
+        (!now || restore || activePage.value === -3) &&
+        JSON.stringify(now) !== JSON.stringify(p.source)
+      )
+        closePage(p.id);
+      else if (now && now.folder !== p.source.folder)
+        p.source = { ...p.source, folder: now.folder };
+    }
     selected.value = selected.value.filter((n) =>
       next.some((g) => g.name === n),
     );
@@ -220,11 +371,17 @@ function edit(g?: Group, copy = false) {
   const draft = g
     ? clone(g)
     : { ...blank(), timeout: prefs.timeout, mode: "inherit" as const };
-  if (copy) draft.name = unique(draft.name, groups.value);
+  if (copy) {
+    draft.name = unique(draft.name, groups.value);
+    delete draft.id;
+  }
   open([draft], false, copy ? undefined : g);
 }
 async function commit(p: Page, g: Group, exit: boolean) {
   const next = groups.value.slice();
+  g.id = p.source?.id || crypto.randomUUID();
+  const folder = (p.source || p.groups[0]).folder;
+  if (folder) g.folder = folder;
   if (p.source) {
     const index = next.findIndex((x) => x.name === p.source!.name);
     const stable = (g: Group) =>
@@ -252,7 +409,12 @@ async function commit(p: Page, g: Group, exit: boolean) {
 }
 function reorder(g: Group, d: number) {
   const next = groups.value.slice();
-  move(next, next.indexOf(g), d);
+  const siblings = next.filter((x) => x.folder === g.folder);
+  const other = siblings[siblings.indexOf(g) + d];
+  if (!other) return;
+  const i = next.indexOf(g),
+    j = next.indexOf(other);
+  [next[i], next[j]] = [next[j], next[i]];
   void save(next);
 }
 function showPreview(items: Group[], trial = false) {
@@ -268,45 +430,6 @@ function launch(p: Page, job: Job, target: number, queue: boolean) {
   emit("launch", job, target, queue);
   closePage(p.id);
   selected.value = [];
-}
-async function chooseFile() {
-  const input = file.value!;
-  const f = input.files?.[0];
-  if (!f) return;
-  input.value = "";
-  try {
-    const list = parse(await f.text());
-    if (!list.length) throw Error("文件不包含命令组");
-    const all = groups.value.slice();
-    imported.value = list.map((g) => {
-      const copy = { ...g, name: unique(g.name, all) };
-      all.push(copy);
-      return copy;
-    });
-    include.value = list.map((_, i) => i);
-    error.value = "";
-    modal.value = "import";
-  } catch (e) {
-    fail(e);
-  }
-}
-function download() {
-  const data = new Blob(
-    [
-      JSON.stringify(
-        chosen.value.length ? chosen.value : groups.value,
-        null,
-        2,
-      ),
-    ],
-    { type: "application/json" },
-  );
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(data);
-  link.download = "BashExecutor-groups.json";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-  modal.value = "";
 }
 </script>
 
@@ -333,63 +456,140 @@ function download() {
   <label class="search"
     ><Search /><input v-model="query" placeholder="搜索名称、目录或命令"
   /></label>
-  <div class="library">
-    <div
-      v-for="g in filtered"
-      :key="g.name"
-      class="entry"
-      :class="{ chosen: selected.includes(g.name) }"
+  <div class="row tools">
+    <button
+      title="新建文件夹"
+      :disabled="!loaded"
+      @click="folderDialog('新建文件夹')"
     >
-      <div class="row">
-        <label
-          class="pick"
-          :title="
-            selected.includes(g.name)
-              ? '执行顺序 ' + (selected.indexOf(g.name) + 1)
-              : '选择命令组'
-          "
-          ><input
-            type="checkbox"
-            :value="g.name"
-            v-model="selected"
-            :aria-label="g.name"
-          /><span aria-hidden="true">{{
-            selected.indexOf(g.name) + 1 || ""
-          }}</span></label
-        >
-        <button :title="g.name" class="name" @click="edit(g)">
-          {{ g.name }}
-        </button>
-        <button title="预览并运行" @click="showPreview([g])"><Play /></button>
-      </div>
-      <div class="row tools">
-        <small>{{ enabled(g).length }}/{{ g.commands.length }} 条</small
-        ><span class="spacer"></span>
-        <button title="上移" @click="reorder(g, -1)"><ArrowUp /></button>
-        <button title="下移" @click="reorder(g, 1)"><ArrowDown /></button>
-        <button title="编辑" @click="edit(g)"><Pencil /></button>
-        <button title="复制" @click="edit(g, true)"><Copy /></button>
+      <FolderPlus />新建文件夹
+    </button>
+    <button
+      v-if="chosen.length"
+      title="移动所选组"
+      @click="folderDialog('移动命令组', '', selected.slice())"
+    >
+      <FolderInput />移动 {{ chosen.length }}
+    </button>
+  </div>
+  <div class="library">
+    <template v-for="node in tree" :key="node.path">
+      <div
+        v-if="node.path"
+        class="row tools branch"
+        :style="{
+          paddingLeft: Math.min(3, node.path.split('/').length - 1) * 10 + 'px',
+        }"
+      >
         <button
-          title="删除"
+          class="spacer ellipsis"
+          :title="node.path"
           @click="
-            original = g.name;
-            modal = 'delete';
-            error = '';
+            collapsed.has(node.path)
+              ? collapsed.delete(node.path)
+              : collapsed.add(node.path)
           "
+        >
+          {{ collapsed.has(node.path) && !query ? "▸" : "▾" }} <Folder />
+          {{ node.path.split("/").at(-1) }}
+        </button>
+        <button
+          title="在此新建组"
+          @click="
+            open(
+              [
+                {
+                  ...blank(),
+                  timeout: prefs.timeout,
+                  mode: 'inherit',
+                  folder: node.path,
+                },
+              ],
+              false,
+            )
+          "
+        >
+          <Plus />
+        </button>
+        <button
+          title="重命名文件夹"
+          @click="folderDialog('重命名文件夹', node.path)"
+        >
+          <Pencil />
+        </button>
+        <button
+          title="删除文件夹"
+          @click="folderDialog('删除文件夹', node.path)"
         >
           <Trash2 />
         </button>
       </div>
-    </div>
-    <small v-if="!filtered.length">没有匹配的命令组</small>
+      <template v-if="query || !collapsed.has(node.path)">
+        <div
+          v-for="g in node.items"
+          :key="g.name"
+          class="entry"
+          :class="{ chosen: selected.includes(g.name) }"
+        >
+          <div class="row">
+            <label
+              class="pick"
+              :title="
+                selected.includes(g.name)
+                  ? '执行顺序 ' + (selected.indexOf(g.name) + 1)
+                  : '选择命令组'
+              "
+              ><input
+                type="checkbox"
+                :value="g.name"
+                v-model="selected"
+                :aria-label="g.name"
+              /><span aria-hidden="true">{{
+                selected.indexOf(g.name) + 1 || ""
+              }}</span></label
+            >
+            <button :title="g.name" class="name" @click="edit(g)">
+              {{ g.name }}
+            </button>
+            <button title="预览并运行" @click="showPreview([g])">
+              <Play />
+            </button>
+          </div>
+          <div class="row tools">
+            <small>{{ enabled(g).length }}/{{ g.commands.length }} 条</small
+            ><span class="spacer"></span>
+            <button title="上移" @click="reorder(g, -1)"><ArrowUp /></button>
+            <button title="下移" @click="reorder(g, 1)"><ArrowDown /></button>
+            <button
+              title="移动到文件夹"
+              @click="folderDialog('移动命令组', g.folder, [g.name])"
+            >
+              <FolderInput /></button
+            ><button title="编辑" @click="edit(g)"><Pencil /></button>
+            <button title="复制" @click="edit(g, true)"><Copy /></button>
+            <button
+              title="删除"
+              @click="
+                original = g.name;
+                modal = 'delete';
+                error = '';
+              "
+            >
+              <Trash2 />
+            </button>
+          </div>
+        </div> </template></template
+    ><small v-if="!filtered.length">没有匹配的命令组</small>
   </div>
   <small v-if="!modal" :class="{ bad: error }">{{ error || notice }}</small>
-  <input type="file" hidden accept=".json" ref="file" @change="chooseFile" />
-  <div class="row">
-    <button :disabled="!loaded" @click="file?.click()"><Upload />导入</button>
-    <button :disabled="!groups.length" @click="modal = 'export'">
-      <Download />导出{{ chosen.length ? "所选" : "全部" }}
+  <div class="row tools">
+    <button :disabled="!loaded" @click="transfer('导入')">
+      <Upload />导入
     </button>
+    <button :disabled="!groups.length" @click="transfer('导出')">
+      <Download />导出
+    </button>
+    <button @click="transfer('备份恢复')"><ArchiveRestore />恢复</button>
   </div>
   <button
     class="primary"
@@ -400,6 +600,15 @@ function download() {
   </button>
   <button @click="history"><History /> 执行历史与日志</button>
   <Teleport defer to="#edit-tabs">
+    <div
+      v-if="mode"
+      class="row page-tab"
+      id="page--3"
+      :class="{ active: activePage === -3 }"
+    >
+      <button @click="activate(-3)"><ArrowRightLeft />导入与导出</button
+      ><button title="关闭迁移" @click="closeTransfer"><X /></button>
+    </div>
     <div
       v-if="optionsOpen"
       id="page--2"
@@ -436,6 +645,21 @@ function download() {
     </div>
   </Teleport>
   <Teleport defer to="#pages">
+    <Transfer
+      v-if="mode"
+      :key="generation"
+      v-show="activePage === -3"
+      :mode="mode"
+      :groups="groups"
+      :chosen="chosen"
+      :dirs="dirs"
+      :busy="busy"
+      :error="error"
+      :loaded="loaded"
+      @save="applyTransfer"
+      @switch="transfer"
+      @cancel="closeTransfer"
+    />
     <Preferences
       ref="optionsView"
       v-if="optionsOpen"
@@ -487,88 +711,48 @@ function download() {
   <Teleport to="body">
     <div class="shade" v-if="modal">
       <section class="card">
-        <div class="row">
-          <h3>
-            {{
-              {
-                import: "导入预览",
-                export: "导出 JSON",
-
-                delete: "删除命令组",
-              }[modal]
-            }}
-          </h3>
-          <span class="spacer"></span
-          ><button
-            :disabled="busy"
-            @click="
-              modal = '';
-              error = '';
-            "
-          >
-            <X />
-          </button>
-        </div>
-        <div class="scroll">
-          <template v-if="modal === 'import'"
-            ><p>
-              旧版目录仅用于新建终端。同名组将以副本导入。未选中的组会跳过，导入不会执行任何命令。
-            </p>
-            <article v-for="(g, i) in imported" :key="i">
-              <label class="row"
-                ><input type="checkbox" :value="i" v-model="include" />
-                {{ g.name }}</label
-              >
-              <pre>{{ g.commands.join("\n") }}</pre>
-            </article></template
-          >
-          <p v-if="modal === 'delete'">
-            将从 CLI 和桌面共用的配置中删除「{{ original }}」。
-          </p>
-          <template v-if="modal === 'export'"
-            ><p class="warn">
-              JSON 包含命令原文、目录和参数默认值。分享前请检查敏感信息。
-            </p>
-            <pre>{{
-              JSON.stringify(chosen.length ? chosen : groups, null, 2)
-            }}</pre>
-          </template>
-        </div>
+        <h3>{{ modal === "delete" ? "删除命令组" : folderOp }}</h3>
+        <p v-if="modal === 'delete'">
+          将从 CLI 和桌面共用的配置中删除「{{ original }}」。
+        </p>
+        <p v-else-if="folderOp === '删除文件夹'">
+          删除「{{ original }}」，其中的命令组和子目录移到上一级，不删除命令。
+        </p>
+        <label v-else-if="folderOp === '移动命令组'"
+          >将 {{ moving.length }} 组移至<select v-model="folderValue">
+            <option value="">根目录</option>
+            <option v-for="d in dirs">{{ d }}</option>
+          </select></label
+        >
+        <label v-else
+          >文件夹路径<input
+            placeholder="开发环境/测试"
+            v-model="folderValue"
+            @keydown.enter="updateFolder"
+          />使用 / 创建多级文件夹。只用于命令分组，不会改变 WSL
+          工作目录。</label
+        >
         <p class="bad" v-if="error">{{ error }}</p>
         <div class="row actions">
-          <span class="spacer"></span
-          ><button
+          <button
             :disabled="busy"
             @click="
               modal = '';
               error = '';
             "
           >
-            取消
-          </button>
+            取消</button
+          ><span class="spacer" />
           <button
             class="primary"
-            v-if="modal === 'import'"
-            :disabled="!include.length || busy"
+            :disabled="busy"
             @click="
-              save([
-                ...groups,
-                ...imported.filter((_, i) => include.includes(i)),
-              ])
+              modal === 'delete'
+                ? save(groups.filter((g) => g.name !== original))
+                : updateFolder()
             "
           >
-            导入 {{ include.length }} 组
-          </button>
-          <button class="primary" v-if="modal === 'export'" @click="download">
-            下载 JSON
-          </button>
-          <button
-            class="bad"
-            v-if="modal === 'delete'"
-            :disabled="busy"
-            @click="save(groups.filter((g) => g.name !== original))"
-          >
-            确认删除
+            确认
           </button>
         </div>
       </section>

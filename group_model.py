@@ -43,9 +43,10 @@ def parameter_labels(commands):
 def validate(groups):
     if not isinstance(groups, list):
         raise ValueError("顶层必须为数组")
+    ids = set()
     names = set()
     for g in groups:
-        if not isinstance(g, dict) or set(g) - {"params","mode","disabled","notes","integers"} != {"name", "commands", "cwd", "timeout"}:
+        if not isinstance(g, dict) or set(g) - {"params","mode","disabled","notes","integers","id","folder"} != {"name", "commands", "cwd", "timeout"}:
             raise ValueError("命令组字段错误，参见 README")
         if not isinstance(g["commands"], list) or not g["commands"]:
             raise ValueError("至少需要一条命令")
@@ -63,6 +64,15 @@ def validate(groups):
         integers = g.get("integers", [])
         if not isinstance(integers,list) or any(k not in parameter_names(g["commands"]) for k in integers):
             raise ValueError("参数类型无效")
+        if "id" in g:
+            uid = g["id"]
+            if not isinstance(uid,str) or not re.fullmatch("[A-Za-z0-9_-]{1,80}",uid) or uid in ids:
+                raise ValueError("命令组 ID 无效或重复")
+            ids.add(uid)
+        if "folder" in g:
+            path = g["folder"]
+            if not isinstance(path,str) or not path.isprintable() or "\\" in path or any(p in ("",".","..") or p.strip()!=p for p in path.split("/")):
+                raise ValueError("文件夹路径无效")
         params = g.get("params", {})
         if not isinstance(params, dict) or not set(params).issubset(parameter_names(g["commands"])):
             raise ValueError("params 必须是对象，键应对应命令中的 $BE_PARAM_参数名")

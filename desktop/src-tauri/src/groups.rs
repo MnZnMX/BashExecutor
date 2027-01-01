@@ -58,6 +58,7 @@ fn replace(path: &Path, previous: &str, groups: Value) -> Result<String, String>
         file.sync_all()?;
         drop(file);
         if !previous.is_empty() {
+            archive(path, previous)?;
             fs::write(path.with_extension("json.bak"), previous)?;
         }
         fs::rename(&tmp, path)
@@ -74,27 +75,90 @@ pub fn save_groups(previous: String, groups: Value) -> Result<String, String> {
     replace(&database()?, &previous, groups)
 }
 
+fn archive(path: &Path, data: &str) -> std::io::Result<()> {
+    let dir = path.parent().unwrap().join("backups");
+    fs::create_dir_all(&dir)?;
+    let name = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(dir.join(format!("{name}.json")))?;
+    f.write_all(data.as_bytes())?;
+    f.sync_all()
+}
+fn backup_path(db: &Path, key: &str) -> Result<PathBuf, String> {
+    if key == "legacy" {
+        return Ok(db.with_extension("json.bak"));
+    }
+    if key.is_empty() || key.len() > 24 || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("无效备份编号".into());
+    }
+    Ok(db
+        .parent()
+        .unwrap()
+        .join("backups")
+        .join(format!("{key}.json")))
+}
+fn versions(db: &Path) -> Result<Vec<String>, String> {
+    let dir = db.parent().unwrap().join("backups");
+    let mut keys = Vec::new();
+    if dir.exists() {
+        for item in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let path = item.map_err(|e| e.to_string())?.path();
+            if let Some(key) = path.file_stem().and_then(|x| x.to_str()) {
+                if backup_path(db, key).ok().as_ref() == Some(&path) {
+                    keys.push(key.to_string())
+                }
+            }
+        }
+    }
+    keys.sort_unstable_by(|a, b| b.cmp(a));
+    if db.with_extension("json.bak").exists() {
+        keys.push("legacy".into())
+    }
+    Ok(keys)
+}
+#[tauri::command]
+pub fn list_backups() -> Result<Vec<String>, String> {
+    versions(&database()?)
+}
+#[tauri::command]
+pub fn read_backup(key: String) -> Result<String, String> {
+    fs::read_to_string(backup_path(&database()?, &key)?).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     #[test]
     fn save_backup_and_reject_stale() {
-        let path = std::env::temp_dir().join(format!(
-            "be-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("backup-test-{}", std::process::id()));
+        let path = dir.join("groups.json");
         let initial = replace(&path, "", json!([{"name":"中文"}])).unwrap();
         assert!(replace(&path, "", json!([])).is_err());
         assert_eq!(initial, read(&path).unwrap());
         let current = replace(&path, &initial, json!([])).unwrap();
         assert_eq!(initial, read(&path.with_extension("json.bak")).unwrap());
         assert_eq!(current, read(&path).unwrap());
+        let keys = versions(&path).unwrap();
+        assert_eq!(keys.len(), 2);
+        assert!(backup_path(&path, "../bad").is_err());
+        let backup = backup_path(&path, &keys[0]).unwrap();
+        assert_eq!(read(&backup).unwrap(), initial);
+        fs::remove_file(backup).unwrap();
+        fs::remove_dir(dir.join("backups")).unwrap();
+        fs::write(dir.join("backups"), "blocked").unwrap();
+        assert!(replace(&path, &current, json!([{}])).is_err());
+        assert_eq!(read(&path).unwrap(), current);
+        fs::remove_file(dir.join("backups")).unwrap();
         fs::remove_file(&path).unwrap();
         fs::remove_file(path.with_extension("json.bak")).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

@@ -1,4 +1,6 @@
 import json
+import uuid
+import time
 import os
 import tempfile
 from pathlib import Path
@@ -20,6 +22,13 @@ def save(groups):
         tmp = Path(f.name)
     try:
         tmp.write_text(data + "\n", encoding="utf8")
+        if DB.exists():
+            backups = DB.parent / "backups"
+            backups.mkdir(exist_ok=True)
+            with (backups / f"{time.time_ns()}.json").open("xb") as backup:
+                backup.write(DB.read_bytes())
+                backup.flush()
+                os.fsync(backup.fileno())
         os.replace(tmp, DB)
     finally:
         tmp.unlink(missing_ok=True)
@@ -41,6 +50,9 @@ def edit(old=None):
     cmds = old["commands"].copy()
     flags = [i in old.get("disabled",[]) for i in range(len(cmds))]
     notes = old.get("notes", [""]*len(cmds)).copy()
+    for key in ("folder","id"):
+        if key in old:
+            result[key] = old[key]
     if "mode" in old:
         result["mode"] = old["mode"]
     defaults = old.get("params", {}).copy()
@@ -153,6 +165,8 @@ def menu():
                 if not g["name"]:
                     break
             if g["name"]:
+                if "id" in g and any(o.get("id")==g["id"] for o in groups):
+                    g["id"]=uuid.uuid4().hex
                 groups.append(g)
         if not confirm("保存导入结果？"):
             return
@@ -174,7 +188,7 @@ def menu():
                 return
             groups.pop(i)
         if key == "c":
-            groups.append(dict(g, name=ask("副本名称：").strip()))
+            groups.append(dict(g, id=uuid.uuid4().hex, name=ask("副本名称：").strip()))
         if key == "m":
             j = index(groups, "目标位置：")
             groups.insert(j, groups.pop(i))

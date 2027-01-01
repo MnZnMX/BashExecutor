@@ -74,12 +74,18 @@ describe("共享命令库", () => {
   });
   test("同名导入保留原文；导出仅包含所选组", async () => {
     const w = await screen();
+    await w
+      .findAll("button")
+      .find((b) => b.text() === "导入")!
+      .trigger("click");
     const file = w.get("input[type=file]");
     Object.defineProperty(file.element, "files", {
       value: [{ text: async () => JSON.stringify([examples[0]]) }],
     });
     await file.trigger("change");
     await flushPromises();
+    expect(w.get(".choice select").element.value).toBe("skip");
+    await w.get(".choice select").setValue("copy");
     await w.get(".actions .primary").trigger("click");
     await flushPromises();
     const copy = parse(raw).at(-1)!;
@@ -89,7 +95,9 @@ describe("共享命令库", () => {
       .findAll("button")
       .find((x) => x.text().includes("导出"))!
       .trigger("click");
-    expect(parse(w.get(".scroll pre").text())).toEqual([examples[0]]);
+    expect(JSON.parse(w.get(".transfer pre").text()).groups).toEqual([
+      examples[0],
+    ]);
   });
   test("批次按选择顺序共享参数，明确指定忙碌终端排队", async () => {
     raw = JSON.stringify(
@@ -473,5 +481,135 @@ test("设置独立标签、校验、跨分类应用、恢复默认与持久化",
   } finally {
     apply(defaults);
     w.unmount();
+  }
+});
+
+import { pack, plan, merge, unpack } from "./src/transfer";
+test("同名和 ID 冲突、重命名、覆盖和重复文件保护", () => {
+  const local = { ...examples[0], id: "local" };
+  const list = plan([local], [{ ...local, name: "新版", timeout: 25 }], "开发");
+  expect(list[0].reason).toBe("同 ID");
+  const pair = merge([local], list);
+  expect(pair[1].folder).toBe("开发");
+  expect(pair[1].id).not.toBe("local");
+  list[0].action = "replace";
+  const [replacement] = merge([local], list);
+  expect(replacement.id).toBe("local");
+  expect(replacement.timeout).toBe(25);
+  expect(local.timeout).toBe(60);
+  expect(() => unpack('{"version":3,"groups":[]}')).toThrow();
+  expect(() =>
+    unpack(JSON.stringify([local, { ...local, name: "另一个" }])),
+  ).toThrow();
+  expect(() =>
+    unpack(JSON.stringify([{ ...local, folder: "../x" }])),
+  ).toThrow();
+});
+test("分享与个人迁移、敏感值过滤和版本降级", () => {
+  const g = {
+    ...examples[0],
+    folder: "项目/运行",
+    commands: ["echo $BE_PARAM_port"],
+    params: { port: "3000" },
+  };
+  expect(
+    unpack(JSON.stringify(pack([g], false, true, true, false)))[0].params,
+  ).toBeUndefined();
+  expect(unpack(JSON.stringify(pack([g], true, true, true, false)))[0]).toEqual(
+    g,
+  );
+  expect(
+    JSON.stringify(
+      pack(
+        [
+          {
+            ...g,
+            commands: ["echo $BE_PARAM_token"],
+            params: { token: "secret-value" },
+          },
+        ],
+        true,
+        true,
+        true,
+        false,
+      ),
+    ),
+  ).not.toContain("secret-value");
+  expect(() =>
+    pack([{ ...g, disabled: [0] }], true, false, false, true),
+  ).toThrow();
+  expect(pack([g], false, true, true, true)[0].folder).toBeUndefined();
+});
+test("多级目录、移动、重命名和删除保留命令", async () => {
+  localStorage.removeItem("be.folders");
+  const w = await screen();
+  async function editFolder(title: string, value?: string) {
+    await w.get('[title="' + title + '"]').trigger("click");
+    if (value !== undefined)
+      await w.get(".shade input,.shade select").setValue(value);
+    await w.get(".shade .primary").trigger("click");
+    await flushPromises();
+  }
+  await editFolder("新建文件夹", "开发/服务");
+  await editFolder("移动到文件夹", "开发/服务");
+  expect(parse(raw)[0].folder).toBe("开发/服务");
+  await editFolder("重命名文件夹", "本地");
+  expect(parse(raw)[0].folder).toBe("本地/服务");
+  await editFolder("删除文件夹");
+  expect(parse(raw)[0].folder).toBe("服务");
+  expect(parse(raw)[0].commands).toEqual(examples[0].commands);
+  localStorage.removeItem("be.folders");
+});
+test("恢复需确认并允许从损坏的 JSON 恢复", async () => {
+  raw = "{";
+  const backup = JSON.stringify([examples[1]]);
+  vi.mocked(invoke).mockImplementation(async (method, args: any) => {
+    if (method === "read_groups") return raw;
+    if (method === "list_backups") return ["legacy"];
+    if (method === "read_backup") return backup;
+    expect(args.previous).toBe(raw);
+    return (raw = JSON.stringify(args.groups));
+  });
+  const w = await screen();
+  await w
+    .findAll("button")
+    .find((b) => b.text() === "恢复")!
+    .trigger("click");
+  await flushPromises();
+  const ask = vi
+    .spyOn(window, "confirm")
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(true);
+  await w.get(".transfer .primary").trigger("click");
+  expect(raw).toBe("{");
+  await w.get(".transfer .primary").trigger("click");
+  await flushPromises();
+  expect(raw).toBe(backup);
+  ask.mockRestore();
+});
+
+test("导出文件与预览一致，写入后关闭文件", async () => {
+  const write = vi.fn(),
+    close = vi.fn();
+  vi.stubGlobal(
+    "showSaveFilePicker",
+    vi.fn(async () => ({
+      name: "share.json",
+      createWritable: async () => ({ write, close }),
+    })),
+  );
+  try {
+    const w = await screen();
+    await w
+      .findAll("button")
+      .find((b) => b.text() === "导出")!
+      .trigger("click");
+    const text = w.get(".transfer pre").text();
+    await w.get(".transfer .primary").trigger("click");
+    await flushPromises();
+    expect(write).toHaveBeenCalledWith(text);
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
   }
 });

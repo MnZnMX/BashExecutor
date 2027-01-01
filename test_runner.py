@@ -35,6 +35,16 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.execute(dict(g, disabled=[0,1,2]))
 
+    def test_folder_backup(self):
+        g = dict(self.g, folder="开发/环境", id="local")
+        main.save([g])
+        main.save([dict(g, name="new")])
+        files=list((main.DB.parent/"backups").glob("*.json"))
+        self.assertEqual(main.load(files[0]),[g])
+        with self.assertRaises(ValueError):
+            main.save([dict(g,folder="../x")])
+        self.assertEqual(main.load(main.DB)[0]["name"], "new")
+
     def test_execution(self):
         self.assertTrue(self.run_steps(["pwd", "echo PRIVATE_TEST"]))
         self.assertFalse(self.run_steps(["false | true", "echo BAD"]))

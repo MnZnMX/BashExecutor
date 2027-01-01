@@ -169,10 +169,13 @@ if (prefs.auto) add();
 
 <template>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α6</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α7</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
-    <div class="live-library" v-show="(library?.activePage ?? 0) >= 0">
+    <div
+      class="live-library"
+      v-show="![-1, -2].includes(library?.activePage ?? 0)"
+    >
       <Groups
         ref="library"
         :targets="panes"
