@@ -92,6 +92,42 @@ const target = ref(
     ? props.active!
     : 0,
 );
+import { watch } from "vue";
+import { profile, describe, installed, type Config } from "./profiles";
+const distro = ref(profile(prefs).distro),
+  distros = ref<string[]>([
+    "",
+    ...((JSON.parse(prefs.wsl) as Config).items ?? []).map((p) => p.distro),
+  ]);
+const available = computed(() =>
+  Array.from(new Set([...distros.value, distro.value])),
+);
+const listError = ref("");
+async function refresh() {
+  try {
+    const result = await installed();
+    distros.value = Array.from(
+      new Set([
+        "",
+        ...((JSON.parse(prefs.wsl) as Config).items ?? []).map((p) => p.distro),
+        ...result.map((x) => x.name),
+      ]),
+    );
+    listError.value = "";
+  } catch {
+    listError.value = "发行版列表读取失败，仅显示已配置项";
+  }
+}
+watch(
+  target,
+  (v) => {
+    if (!v) void refresh();
+  },
+  { immediate: true },
+);
+const selected = computed(
+  () => dest.value?.profile ?? profile(prefs, distro.value),
+);
 const dest = computed(() => props.targets.find((t) => t.id === target.value));
 const queue = computed(
   () =>
@@ -276,6 +312,7 @@ function run() {
       bindings,
       record: record.value && !privateJob.value,
       parent: props.parent,
+      ...(!target.value ? { profile: selected.value } : {}),
     },
     target.value,
     queue.value,
@@ -320,6 +357,7 @@ function instanceMenu(e: MouseEvent, i: number) {
   <section class="studio preview">
     <ContextMenu ref="menu" />
     <WslPicker
+      :profile="selected"
       v-if="picker"
       :path="picker.path"
       :dir="picker.dir"
@@ -368,7 +406,7 @@ function instanceMenu(e: MouseEvent, i: number) {
     >
     <div class="row target">
       目标终端<select v-model="target" aria-label="目标终端">
-        <option :value="0">＋ 新建终端 · 默认 WSL</option>
+        <option :value="0">＋ 新建终端</option>
         <option
           v-for="t in targets.filter((t) => !t.done)"
           :key="t.id"
@@ -378,9 +416,15 @@ function instanceMenu(e: MouseEvent, i: number) {
           {{ labels[t.status.phase] }}
         </option>
       </select>
+      <select v-if="!target" v-model="distro" aria-label="新终端发行版">
+        <option v-for="d in available" :key="d" :value="d">
+          {{ d || "系统默认" }}
+        </option></select
+      ><small>{{ describe(selected) }}</small
+      ><small v-if="!target && listError" class="warn">{{ listError }}</small>
       <small>起始目录</small
       ><code class="spacer">{{
-        target ? dest?.path || "待确认" : startPath(items[0].g)
+        target ? dest?.path || "待确认" : startPath(items[0].g, selected.cwd)
       }}</code>
       <button class="outline" @click="target = 0">＋ 新建终端</button>
     </div>
@@ -456,7 +500,7 @@ function instanceMenu(e: MouseEvent, i: number) {
                       ? "继承上一组实际目录"
                       : target
                         ? dest?.path
-                        : startPath(x.g)
+                        : startPath(x.g, selected.cwd)
                 }}</small
               >
               <div class="row cmd" v-for="(cmd, j) in x.commands" :key="j">

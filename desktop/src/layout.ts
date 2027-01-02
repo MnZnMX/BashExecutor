@@ -1,3 +1,4 @@
+import { type Profile, validProfile } from "./profiles";
 export type Branch = { axis: "x" | "y"; a: Tree; b: Tree; ratio: number };
 export type Tree = number | Branch;
 export type Workspace = {
@@ -49,7 +50,21 @@ export function readLayout(raw: string) {
   const root = parse(data?.root);
   if (!ids.has(data.focus)) invalid();
   const titles = new Map([...ids].map((id) => [id, name(data.titles?.[id])]));
-  return { root, titles, name: name(data.name), focus: Number(data.focus) };
+  const profiles = new Map<number, Profile>();
+  for (const id of ids) {
+    const p = data.profiles?.[id];
+    if (p !== undefined) {
+      if (!validProfile(p)) invalid();
+      profiles.set(id, p);
+    }
+  }
+  return {
+    root,
+    profiles,
+    titles,
+    name: name(data.name),
+    focus: Number(data.focus),
+  };
 }
 export function arrange(root?: Tree) {
   const panels: Record<number, Record<string, string>> = {};

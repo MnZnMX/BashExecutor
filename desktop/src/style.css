@@ -1483,3 +1483,14 @@ aside > h2 {
 .diff-block {
   margin-top: 12px;
 }
+
+.code-edit .operator {
+  color: #b0adde;
+}
+.editor .diagnostic {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  margin-left: 45px;
+  max-width: calc(100% - 45px);
+}

@@ -14,7 +14,9 @@ export type Group = {
   commands: string[];
   params?: Record<string, string>;
 };
+import type { Profile } from "./profiles";
 export type Job = {
+  profile?: Profile;
   record?: boolean;
   parent?: string;
   groups: Group[];
@@ -291,10 +293,12 @@ export const modes = {
   new: "仅新建终端时指定目录",
   always: "每次执行前切换目录",
 };
-export const startPath = (g: Group) => (g.mode === "inherit" ? "~" : g.cwd);
+export const startPath = (g: Group, cwd = "~") =>
+  g.mode === "inherit" ? cwd : g.cwd;
 export const enabled = (g: Group) =>
   g.commands.filter((_, i) => !g.disabled?.includes(i));
 export type Target = {
+  profile?: Profile;
   id: number;
   title: string;
   path: string;

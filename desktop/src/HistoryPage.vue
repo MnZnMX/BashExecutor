@@ -301,6 +301,28 @@ function replay(part = false) {
   }
   emit("review", { ...job, parent: d.id });
 }
+const rerun = ref(false);
+watch(detail, () => (rerun.value = false));
+const actions = computed(() => {
+  const reason = retryable.value ? "" : "此任务没有可重跑的失败或超时命令";
+  return [
+    { label: "整批重跑（历史快照）", reason: "", run: () => replay() },
+    {
+      label: "从所选组开始重跑",
+      reason: current.value ? "" : "请先选择命令",
+      run: () => replay(true),
+    },
+    { label: "从失败命令重跑", reason, run: () => retry(false) },
+    { label: "仅重跑失败命令", reason, run: () => retry(true) },
+    {
+      label: "按当前配置重跑",
+      reason: canUseLatest.value
+        ? ""
+        : "当前库中缺少原命令组，或组内命令已全部禁用",
+      run: () => emit("latest", latest.value as Group[], detail.value!.id),
+    },
+  ];
+});
 async function archive() {
   const d = detail.value!;
   busy.value = true;
@@ -409,7 +431,7 @@ function historyMenu(e: MouseEvent, id: string) {
           tab.value = "执行详情";
         }),
     ],
-    ["重新执行预览", () => run(() => replay())],
+
     ["导出日志", () => run(exportLog)],
     [
       "日志文件管理",
@@ -429,15 +451,6 @@ function stepMenu(e: MouseEvent, i: number) {
       "定位输出",
       () => {
         if (detail.value?.id === id) focus(i);
-      },
-    ],
-    [
-      "从所在组重新预览",
-      () => {
-        if (detail.value?.id === id) {
-          focus(i);
-          replay(true);
-        }
       },
     ],
   ]);
@@ -522,10 +535,43 @@ function stepMenu(e: MouseEvent, i: number) {
         <button class="outline" :disabled="!detail.output" @click="exportLog">
           <Download />导出日志
         </button>
-        <button v-if="retryable" class="outline" @click="retry(false)">
-          从失败命令重跑
-        </button>
-        <button class="primary" @click="replay()"><RotateCcw />重新执行</button>
+        <div
+          class="rerun"
+          @keydown.esc="rerun = false"
+          @focusout="
+            !($event.currentTarget as HTMLElement).contains(
+              $event.relatedTarget as Node | null,
+            ) && (rerun = false)
+          "
+        >
+          <button
+            class="primary"
+            :aria-expanded="rerun"
+            @click="rerun = !rerun"
+          >
+            <RotateCcw />重新执行 <span aria-hidden="true" class="caret"></span>
+          </button>
+          <div v-if="rerun" class="choices">
+            <span
+              v-for="a in actions"
+              :key="a.label"
+              :data-reason="a.reason"
+              :tabindex="a.reason ? 0 : -1"
+              :aria-description="a.reason"
+            >
+              <button
+                :disabled="!!a.reason"
+                @click="
+                  rerun = false;
+                  a.run();
+                "
+              >
+                {{ a.label }}
+              </button></span
+            >
+            <small>均先进入预览。跳过前置命令时请检查环境。</small>
+          </div>
+        </div>
       </div>
       <div ref="trail" class="trail">
         <button
@@ -623,13 +669,6 @@ function stepMenu(e: MouseEvent, i: number) {
           <small v-if="detail.job.parent"
             >重跑来源 · {{ detail.job.parent }}</small
           >
-          <div v-if="retryable" class="row">
-            <button class="outline" @click="retry(true)">仅重跑失败命令</button
-            ><small class="warn">将跳过此前命令，请先确认初始化环境。</small>
-          </div>
-          <button @click="replay(true)" class="outline">
-            从所选组开始重新预览
-          </button>
           <button class="row" v-for="a in attempts" @click="focus(a.step)">
             第 {{ a.step + 1 }} 条 · 尝试 {{ a.number }} · {{ a.result }} ·
             {{ elapsed(a.ms) }} · {{ a.path }}
@@ -656,17 +695,9 @@ function stepMenu(e: MouseEvent, i: number) {
             <label
               ><input type="checkbox" v-model="changesOnly" />仅看差异</label
             >
-            <button
-              v-if="!comparison"
-              class="outline"
-              :disabled="!canUseLatest"
-              @click="emit('latest', latest as Group[], detail.id)"
-            >
-              按当前配置预览
-            </button>
           </div>
           <small v-if="!comparison && !canUseLatest" class="warn"
-            >当前库缺失组或存在全部禁用的组，无法整批重跑。</small
+            >当前库缺失组或存在全部禁用的组，无法按当前配置重跑。</small
           >
           <div class="diff-row">
             <b>所选历史 · {{ time(detail.start) }}</b
@@ -725,3 +756,57 @@ function stepMenu(e: MouseEvent, i: number) {
     </div>
   </section>
 </template>
+
+<style scoped>
+.rerun {
+  position: relative;
+}
+.caret {
+  border: 4px solid transparent;
+  border-top-color: currentColor;
+  margin-top: 5px;
+}
+.choices {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  width: 238px;
+  padding: 6px;
+  background: #242c33;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  box-shadow: 0 8px 24px #0006;
+  z-index: 20;
+}
+.choices span {
+  display: block;
+  position: relative;
+}
+.choices button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 9px;
+}
+.choices button:disabled {
+  pointer-events: none;
+  opacity: 0.42;
+}
+.choices small {
+  display: block;
+  white-space: normal;
+  padding: 6px;
+}
+span:not([data-reason=""])[data-reason]:is(:hover, :focus)::after {
+  content: attr(data-reason);
+  position: absolute;
+  right: 8px;
+  top: 95%;
+  background: #10171c;
+  color: #efd79f;
+  z-index: 1;
+  width: 195px;
+  padding: 8px;
+  border-radius: 6px;
+  white-space: normal;
+}
+</style>

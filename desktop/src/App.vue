@@ -19,7 +19,14 @@ import TerminalPane from "./TerminalPane.vue";
 import Groups from "./Groups.vue";
 import { fresh, type Job, type Status } from "./groups";
 import { invoke } from "@tauri-apps/api/core";
+import Profiles from "./Profiles.vue";
+import Layouts from "./Layouts.vue";
+import { profile, type Profile } from "./profiles";
+import { ChevronDown, PanelsTopLeft } from "lucide-vue-next";
+const starting = ref<string>(),
+  templates = ref(false);
 type Pane = {
+  profile: Profile;
   id: number;
   title: string;
   custom?: boolean;
@@ -64,7 +71,14 @@ void getCurrentWindow().onCloseRequested((event) => {
   }
 });
 let next = 0;
-function add(axis?: "x" | "y", before = false, job?: Job) {
+function add(
+  axis?: "x" | "y",
+  before = false,
+  job?: Job,
+  config = job?.profile ??
+    (axis ? focused.value?.profile : undefined) ??
+    profile(prefs),
+) {
   if (panes.value.length >= 12) {
     alert("最多同时打开 12 个终端");
     return;
@@ -93,6 +107,7 @@ function add(axis?: "x" | "y", before = false, job?: Job) {
   }
   panes.value.push({
     id,
+    profile: { ...config },
     title: job?.groups[0].name ?? "终端",
     job,
     status: fresh(),
@@ -146,6 +161,7 @@ function reconnect(p: Pane) {
   w.focus = id;
   panes.value.splice(panes.value.indexOf(p), 1, {
     id,
+    profile: p.profile,
     title: p.custom ? p.title : "终端",
     custom: p.custom,
     status: fresh(),
@@ -230,27 +246,33 @@ function commitName() {
   } else t.name = v;
   renameTarget.value = undefined;
 }
+function snapshot(w: Workspace) {
+  const list = panes.value.filter((p) => leaves(w.root).includes(p.id));
+  const titles = Object.fromEntries(
+    list.filter((p) => p.custom).map((p) => [p.id, p.title]),
+  );
+  const profiles = Object.fromEntries(list.map((p) => [p.id, p.profile]));
+  return JSON.stringify({
+    root: w.root,
+    name: w.name,
+    focus: w.focus,
+    titles,
+    profiles,
+  });
+}
 function saveLayout(w: Workspace) {
   try {
     if (localStorage.getItem(layoutKey) && !confirm("覆盖已保存的工作区布局？"))
       return;
-    const titles = Object.fromEntries(
-      panes.value
-        .filter((p) => p.custom && leaves(w.root).includes(p.id))
-        .map((p) => [p.id, p.title]),
-    );
-    localStorage.setItem(
-      layoutKey,
-      JSON.stringify({ root: w.root, name: w.name, focus: w.focus, titles }),
-    );
+    localStorage.setItem(layoutKey, snapshot(w));
     alert("已保存布局和自定义名称。恢复时将创建新会话。");
   } catch (e) {
     alert(String(e));
   }
 }
-function restore() {
+function restore(template?: string) {
   try {
-    const raw = localStorage.getItem(layoutKey);
+    const raw = template ?? localStorage.getItem(layoutKey);
     if (!raw) {
       alert("请先右键工作区标签保存布局");
       return;
@@ -274,6 +296,7 @@ function restore() {
       map.set(old, id);
       panes.value.push({
         id,
+        profile: saved.profiles.get(old) ?? profile(prefs),
         title: title || "终端",
         custom: !!title,
         status: fresh(),
@@ -294,6 +317,7 @@ function restore() {
       focus: map.get(saved.focus)!,
       zoom: false,
     });
+    templates.value = false;
     current.value = next;
     library.value?.terminal();
   } catch (e) {
@@ -326,7 +350,11 @@ function workspaceMenu(e: MouseEvent, w?: Workspace) {
       ["重命名工作区", () => rename(w)],
       ["保存工作区布局", () => saveLayout(w)],
     );
-  actions.push(["恢复布局到新工作区", restore]);
+  actions.push(
+    ["恢复布局到新工作区", () => restore()],
+    ["布局模板管理", () => (templates.value = true)],
+    ["选择发行版启动", () => (starting.value = prefs.wsl)],
+  );
   if (w) actions.push(["关闭工作区", () => closeWorkspace(w)]);
   menu.value?.show(e, actions);
 }
@@ -409,6 +437,40 @@ if (prefs.auto) add();
 
 <template>
   <ContextMenu ref="menu" />
+  <Layouts
+    v-if="templates"
+    :snapshot="space ? snapshot(space) : undefined"
+    @close="templates = false"
+    @restore="restore"
+  />
+  <div
+    v-if="starting !== undefined"
+    class="shade"
+    @keydown.esc="starting = undefined"
+    @pointerdown.self="starting = undefined"
+  >
+    <section class="card scroll">
+      <div class="row">
+        <h3 class="spacer">启动 WSL 终端</h3>
+        <button @click="starting = undefined">取消</button>
+      </div>
+      <small
+        >仅本次启动使用。要保存默认配置，请打开软件设置 → WSL 发行版。</small
+      >
+      <Profiles
+        v-model="starting"
+        :cwd="prefs.cwd"
+        launch
+        :split="!!space && !editing"
+        @start="
+          (p, a) => {
+            add(a === 'x' || a === 'y' ? a : undefined, false, undefined, p);
+            starting = undefined;
+          }
+        "
+      />
+    </section>
+  </div>
   <div
     class="shade"
     v-if="renameTarget"
@@ -431,7 +493,7 @@ if (prefs.auto) add();
     </form>
   </div>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α12</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α13</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
     <div
@@ -493,6 +555,11 @@ if (prefs.auto) add();
         <div id="edit-tabs" class="row"></div>
       </div>
       <button title="新工作区" @click="add()"><Plus /></button>
+      <button title="选择发行版启动" @click="starting = prefs.wsl">
+        <ChevronDown /></button
+      ><button title="布局模板管理" @click="templates = true">
+        <PanelsTopLeft />
+      </button>
       <div class="spacer"></div>
       <button v-if="!editing" title="向左分屏" @click="add('x', true)">
         <ArrowLeft />
@@ -529,6 +596,16 @@ if (prefs.auto) add();
         :id="p.id"
         :title="p.title"
         :job="p.job"
+        :profile="p.profile"
+        @identity="
+          (v) => {
+            p.profile = {
+              ...p.profile,
+              user: v.user,
+              distro: v.distro || p.profile.distro,
+            };
+          }
+        "
         @status="p.status = $event"
         @details="p.details = $event"
         @review="library?.review($event)"

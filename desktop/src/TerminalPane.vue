@@ -26,7 +26,9 @@ import {
 } from "lucide-vue-next";
 const menu = ref<InstanceType<typeof ContextMenu>>();
 
+import { describe as describeProfile, type Profile } from "./profiles";
 const props = defineProps<{
+  profile?: Profile;
   id: number;
   active: boolean;
   job?: Job;
@@ -34,6 +36,7 @@ const props = defineProps<{
   title: string;
 }>();
 const emit = defineEmits<{
+  identity: [value: { user: string; distro: string }];
   select: [];
   rename: [];
   split: [axis: "x" | "y", before: boolean];
@@ -225,6 +228,7 @@ channel.onmessage = ({ kind, value }) => {
   }
   if (kind === "output") term.write(value, () => send({ kind: "ack" }));
   if (kind === "exit") end(value);
+  if (kind === "identity") emit("identity", value);
   if (kind === "distro") {
     distro = value;
   }
@@ -277,7 +281,10 @@ onMounted(async () => {
       id: props.id,
       cols: term.cols,
       rows: term.rows,
-      cwd: props.job ? startPath(props.job.groups[0]) : prefs.cwd,
+      profile: props.profile,
+      cwd: props.job
+        ? startPath(props.job.groups[0], props.profile?.cwd)
+        : (props.profile?.cwd ?? prefs.cwd),
       events: channel,
     });
     if (disposed) await send({ kind: "close" });
@@ -378,7 +385,16 @@ function paneMenu(e: MouseEvent, body: boolean) {
           executing: status.progress,
         }"
       ></i
-      ><strong class="ellipsis" :title="title">{{ title }} · {{ id }}</strong>
+      ><strong
+        class="ellipsis"
+        :title="describeProfile(profile) + ' · ' + (profile?.cwd ?? prefs.cwd)"
+        >{{ title }} · {{ id
+        }}{{
+          profile?.distro
+            ? " · " + (profile.user ? profile.user + "@" : "") + profile.distro
+            : ""
+        }}</strong
+      >
       <small
         >{{ describe(status) }}
         <template v-if="status.task">

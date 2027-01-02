@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Profiles from "./Profiles.vue";
 import { policy, manageLogs, type Candidate } from "./logPolicy";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -28,6 +29,7 @@ const tabs = [
   "历史与日志",
   "数据与备份",
   "快捷键",
+  "WSL 发行版",
 ];
 const icons = [
   SlidersHorizontal,
@@ -37,6 +39,7 @@ const icons = [
   History,
   ArchiveRestore,
   Keyboard,
+  SquareTerminal,
 ];
 const fields: {
   key: keyof Prefs;
@@ -46,6 +49,12 @@ const fields: {
   min?: number;
   max?: number;
 }[] = [
+  {
+    key: "wsl",
+    tab: 7,
+    name: "终端启动配置",
+    help: "按发行版保存用户和起始目录。未配置时沿用常规起始目录。设为默认只影响本程序的新会话。",
+  },
   ...actions.map((key) => ({
     key,
     tab: 6,
@@ -69,7 +78,7 @@ const fields: {
     key: "cwd",
     tab: 0,
     name: "新终端起始目录",
-    help: "手动新建工作区或分屏时使用，如 ~ 或 /mnt/c。自动执行按命令组策略启动。",
+    help: "未单独配置的发行版使用此目录，如 ~ 或 /mnt/c。",
   },
   {
     key: "contrast",
@@ -338,35 +347,40 @@ async function cleanup(execute = false) {
         结束。终端复制粘贴保留。编辑器内 Ctrl+S 保存。
       </p>
       <small v-if="!visible.length">没有匹配项</small>
-      <label v-for="f in visible" :key="f.key" class="row pref">
-        <div class="spacer">
-          {{ f.name }}<br /><small>{{ f.help }}</small>
+      <template v-for="f in visible" :key="f.key"
+        ><div v-if="f.key === 'wsl'">
+          {{ f.name }}<br /><small>{{ f.help }}</small
+          ><Profiles v-model="draft.wsl" :cwd="draft.cwd" />
         </div>
-        <input
-          v-if="typeof defaults[f.key] === 'boolean'"
-          type="checkbox"
-          role="switch"
-          :aria-label="f.name"
-          v-model="draft[f.key]"
-        />
-        <input
-          v-else-if="f.min"
-          type="number"
-          :min="f.min"
-          :max="f.max"
-          :aria-label="f.name"
-          v-model.number="draft[f.key]"
-        />
-        <input
-          v-else-if="f.tab === 6"
-          class="shortcut"
-          readonly
-          :aria-label="f.name"
-          :value="draft[f.key] || '未绑定'"
-          @keydown="recordKey($event, f.key as Action)"
-        />
-        <input v-else v-model="draft.cwd" :aria-label="f.name" />
-      </label>
+        <label v-else class="row pref">
+          <div class="spacer">
+            {{ f.name }}<br /><small>{{ f.help }}</small>
+          </div>
+          <input
+            v-if="typeof defaults[f.key] === 'boolean'"
+            type="checkbox"
+            role="switch"
+            :aria-label="f.name"
+            v-model="draft[f.key]"
+          />
+          <input
+            v-else-if="f.min"
+            type="number"
+            :min="f.min"
+            :max="f.max"
+            :aria-label="f.name"
+            v-model.number="draft[f.key]"
+          />
+          <input
+            v-else-if="f.tab === 6"
+            class="shortcut"
+            readonly
+            :aria-label="f.name"
+            :value="draft[f.key] || '未绑定'"
+            @keydown="recordKey($event, f.key as Action)"
+          />
+          <input v-else v-model="draft.cwd" :aria-label="f.name" /> </label
+      ></template>
       <div v-if="visible.some((f) => f.tab === 4)" class="cleanup">
         <p>
           勾选上方策略后可先预览，立即执行只处理本次列表。应用更改后，新历史保存时自动执行。

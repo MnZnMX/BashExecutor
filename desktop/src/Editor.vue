@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
+import { profile, describe } from "./profiles";
 import WslPicker from "./WslPicker.vue";
 import ContextMenu from "./ContextMenu.vue";
 import { prefs } from "./preferences";
@@ -96,6 +98,86 @@ const state = computed(() =>
     rules.value,
   ]),
 );
+const checking = ref(false),
+  diagnostics = ref<string[]>([]),
+  checkError = ref("");
+const code = computed(() =>
+  JSON.stringify([rows.value.map((r) => [r.id, r.text, r.on]), prefs.wsl]),
+);
+watch(code, () => {
+  diagnostics.value = [];
+  checkError.value = "";
+});
+function locate(i: number) {
+  const field = list.value?.querySelectorAll("textarea")[i];
+  field?.focus();
+  field?.closest(".line")?.scrollIntoView?.({ block: "nearest" });
+}
+async function syntax() {
+  if (checking.value || browseKey.value) return;
+  checking.value = true;
+  const before = code.value;
+  checkError.value = "";
+  diagnostics.value = [];
+  try {
+    const commands = rows.value.map((r) => r.text);
+    const result = await invoke<string[]>("syntax_check", {
+      profile: profile(prefs),
+      commands,
+    });
+    if (before !== code.value) return;
+    diagnostics.value = result.map((s, i) =>
+      commands[i].trim() ? s : "命令不能为空",
+    );
+    const i = diagnostics.value.findIndex(Boolean);
+    if (i >= 0) nextTick(() => locate(i));
+  } catch (e) {
+    if (before === code.value) checkError.value = String(e);
+  } finally {
+    checking.value = false;
+  }
+}
+function editKey(e: KeyboardEvent, i: number) {
+  if (e.isComposing) return;
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === "KeyD") {
+    e.preventDefault();
+    add(i, true);
+  }
+  if (
+    e.altKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    ["ArrowUp", "ArrowDown"].includes(e.key)
+  ) {
+    e.preventDefault();
+    const d = e.key === "ArrowUp" ? -1 : 1;
+    if (rows.value[i + d]) {
+      move(rows.value, i, d);
+      nextTick(() => locate(i + d));
+    }
+  }
+  if (e.key === "Enter") {
+    e.preventDefault();
+    add(i);
+  }
+}
+function tokens(text: string) {
+  return text
+    .split(
+      /(\$\{?[\w]+\}?|&&|\|\||[|;<>]|\b(?:if|then|elif|else|fi|do|done|for|while|case|esac|export|local|function)\b)/,
+    )
+    .map((part, i) => ({
+      part,
+      color:
+        i % 2
+          ? part.startsWith("$")
+            ? /^\$\{?BE_PARAM_/.test(part)
+              ? "warn"
+              : "mint"
+            : "operator"
+          : "",
+    }));
+}
 const baseline = ref(state.value);
 watch(
   () => props.source,
@@ -280,6 +362,7 @@ function rowMenu(e: MouseEvent, i: number) {
   <section
     :inert="busy"
     class="studio editor"
+    @keydown.f7.prevent="syntax"
     @keydown.ctrl.s.exact.prevent="!browseKey && submit()"
   >
     <ContextMenu ref="menu" />
@@ -329,11 +412,30 @@ function rowMenu(e: MouseEvent, i: number) {
           ><small
             >{{ rows.filter((r) => r.on).length }} /
             {{ rows.length }} 启用</small
-          ><span class="spacer" /><button @click="add()">
-            <Plus />添加命令
+          ><span class="spacer" />
+          <small
+            v-if="diagnostics.length"
+            :class="diagnostics.some(Boolean) ? 'bad' : 'mint'"
+            >{{
+              diagnostics.some(Boolean)
+                ? diagnostics.filter(Boolean).length + " 条提示"
+                : "语法通过"
+            }}</small
+          >
+          <button
+            class="syntax"
+            :title="
+              'F7 · 仅解析全部命令（含禁用行） · ' + describe(profile(prefs))
+            "
+            :disabled="checking"
+            @click="syntax"
+          >
+            {{ checking ? "检查中…" : "语法检查" }}
           </button>
+          <button @click="add()"><Plus />添加命令</button>
         </div>
         <div class="line-list" ref="list" v-on="events">
+          <small class="bad" v-if="checkError">{{ checkError }}</small>
           <div
             v-if="line !== null"
             class="insert-line"
@@ -384,16 +486,22 @@ function rowMenu(e: MouseEvent, i: number) {
                 :aria-label="'命令 ' + (i + 1)"
                 v-model="r.text"
                 @paste="paste($event, i)"
-                @keydown.enter.prevent="add(i)"
+                title="Enter 插入 · Ctrl+D 复制 · Alt+↑/↓ 移动 · F7 检查"
+                @keydown="editKey($event, i)"
               ></textarea>
               <div aria-hidden="true">
-                <template
-                  v-for="(part, j) in r.text.split(/(\$\{?BE_PARAM_\w+\}?)/)"
-                  :key="j"
-                  ><span :class="{ warn: j % 2 }">{{ part }}</span></template
+                <template v-for="(part, j) in tokens(r.text)" :key="j"
+                  ><span :class="part.color">{{ part.part }}</span></template
                 >
               </div>
             </div>
+            <button
+              v-if="diagnostics[i]"
+              class="bad diagnostic"
+              @click="locate(i)"
+            >
+              第 {{ i + 1 }} 条 · {{ diagnostics[i] }}
+            </button>
           </div>
         </div>
         <button class="strip" :aria-expanded="bottom" @click="bottom = !bottom">
@@ -490,7 +598,7 @@ function rowMenu(e: MouseEvent, i: number) {
           ><input type="radio" v-model="mode" :value="k" />{{ label }}</label
         >
         <small v-if="mode === 'inherit'"
-          >当前终端 · {{ path || "新终端使用 ~" }}</small
+          >当前终端 · {{ path || "新终端使用 " + profile(prefs).cwd }}</small
         >
         <input
           v-else

@@ -438,6 +438,12 @@ test("历史页失败定位、查找输出和重新执行必须经过预览", as
   await w.get("#past input").setValue("example-19");
   await flushPromises();
   await w.get(".history .primary").trigger("click");
+  expect(w.findAll(".rerun .choices button")).toHaveLength(5);
+  expect(w.get(".rerun button:disabled").text()).toContain("按当前配置");
+  expect(
+    w.get(".rerun button:disabled").element.parentElement?.dataset.reason,
+  ).toContain("缺少");
+  await w.get(".rerun .choices button").trigger("click");
   expect(w.get(".preview").isVisible()).toBe(true);
   expect((w.get(".binding input").element as HTMLInputElement).value).toBe(
     "example-19",
@@ -1107,12 +1113,16 @@ test("编辑器可保存参数类型并清除敏感默认值", async () => {
 });
 
 test("WSL 文件选择器返回绝对路径，路径中空格保持不变", async () => {
-  vi.mocked(invoke).mockResolvedValueOnce({
-    path: "/home/test",
-    parent: "/home",
-    entries: [{ name: "中文 a.txt", dir: false }],
-    truncated: false,
-  });
+  vi.mocked(invoke).mockImplementation(async (name) =>
+    name === "wsl_list"
+      ? [{ name: "Debian", running: true }]
+      : {
+          path: "/home/test",
+          parent: "/home",
+          entries: [{ name: "中文 a.txt", dir: false }],
+          truncated: false,
+        },
+  );
   const g = {
     ...examples[0],
     commands: ["echo $BE_PARAM_path"],
@@ -1121,8 +1131,16 @@ test("WSL 文件选择器返回绝对路径，路径中空格保持不变", asyn
   const w = mount(Preview, {
     props: { trial: false, targets: [], groups: [g] },
   });
+  await flushPromises();
+  await w.get("[aria-label=新终端发行版]").setValue("Debian");
   await w.get(".binding .outline").trigger("click");
   await flushPromises();
+  expect(invoke).toHaveBeenCalledWith(
+    "browse_wsl",
+    expect.objectContaining({
+      profile: expect.objectContaining({ distro: "Debian" }),
+    }),
+  );
   await w.get(".picker .scroll button").trigger("click");
   expect(w.get(".binding input").element.value).toBe("/home/test/中文 a.txt");
   w.unmount();
@@ -1244,6 +1262,7 @@ test("历史对比支持当前库和另一批次，从失败开始只打开预�
     expect(w.get(".log-view").text()).toContain("当前命令库");
     await w.get("[aria-label=对比目标]").setValue("2");
     expect(w.get(".log-view").text()).toContain("echo replaced");
+    await click("重新执行");
     await click("从失败命令重跑");
     expect(w.get(".preview").text()).toContain("echo after");
     expect(w.get(".preview").text()).not.toContain("echo before");
@@ -1283,10 +1302,159 @@ test("升级时已自定义的搜索组合优先，其他设置不丢失", () =>
     );
     const p = read();
     expect(p.newSpace).toBe("Ctrl+Shift+G");
-    expect(p.searchTerminal).toBe("");
+    expect(p.searchTerminal).toBe("Ctrl+Shift+F");
+    expect(p.findGroup).toBe("");
     expect(p.font).toBe(18);
   } finally {
     if (previous === null) localStorage.removeItem(key);
     else localStorage.setItem(key, previous);
+  }
+});
+
+import { profile, validConfig } from "./src/profiles";
+import Editor from "./src/Editor.vue";
+test("交换历史默认键且不覆盖自定义或新版反向绑定", () => {
+  const key = "bashexecutor.settings.v1",
+    before = localStorage.getItem(key);
+  try {
+    const old = { searchTerminal: "Ctrl+Shift+G", findGroup: "Ctrl+Shift+F" };
+    localStorage.setItem(key, JSON.stringify(old));
+    expect(read()).toMatchObject({
+      searchTerminal: "Ctrl+Shift+F",
+      findGroup: "Ctrl+Shift+G",
+    });
+    localStorage.setItem(key, JSON.stringify({ ...old, searchV2: true }));
+    expect(read()).toMatchObject(old);
+    localStorage.setItem(
+      key,
+      JSON.stringify({ ...old, findGroup: "Ctrl+Alt+J" }),
+    );
+    expect(read().findGroup).toBe("Ctrl+Alt+J");
+  } finally {
+    if (before === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, before);
+  }
+});
+test("发行版配置应用、起始目录校验和一次性启动隔离", async () => {
+  vi.mocked(invoke).mockImplementation(async (n) =>
+    n === "wsl_list"
+      ? [
+          { name: "Debian", running: false },
+          { name: "Ubuntu", running: true },
+        ]
+      : raw,
+  );
+  const w = mount(App, { attachTo: document.body });
+  const click = async (label: string) => {
+    await w
+      .findAll("button")
+      .find((b) => b.text() === label)!
+      .trigger("click");
+    await flushPromises();
+  };
+  try {
+    await flushPromises();
+    await click("软件设置");
+    await click("WSL 发行版");
+    await w.get(".profiles select").setValue("Debian");
+    await w.findAll(".profiles input")[0].setValue("alice");
+    await w.findAll(".profiles input")[1].setValue("/work");
+    await w.findAll(".profiles input")[2].setValue(true);
+    await click("设为默认");
+    await click("应用更改");
+    const p = profile(read());
+    expect(p).toEqual({
+      distro: "Debian",
+      user: "alice",
+      cwd: "/work",
+      clean: true,
+    });
+    expect(
+      validConfig(JSON.stringify({ items: [{ ...p, cwd: "C:/bad" }] })),
+    ).toBe(false);
+    await w.get("[title=选择发行版启动]").trigger("click");
+    await flushPromises();
+    await w.get(".shade .profiles select").setValue("Ubuntu");
+    await click("启动终端");
+    expect(profile(read())).toEqual(p);
+    expect(w.findAll(".terminal-stub")).toHaveLength(2);
+  } finally {
+    apply(defaults);
+    w.unmount();
+  }
+});
+test("布局模板保存混合发行版、重命名、恢复和删除", async () => {
+  const key = "be.templates.v1";
+  localStorage.removeItem(key);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.mocked(invoke).mockImplementation(async (n) =>
+    n === "wsl_list" ? [{ name: "Debian", running: false }] : raw,
+  );
+  const w = mount(App, { attachTo: document.body });
+  const click = async (label: string) => {
+    await w
+      .findAll(".shade button")
+      .find((b) => b.text() === label)!
+      .trigger("click");
+    await flushPromises();
+  };
+  try {
+    await flushPromises();
+    await w.get("[title=选择发行版启动]").trigger("click");
+    await flushPromises();
+    await w.get(".shade .profiles select").setValue("Debian");
+    await w.findAll(".shade select")[1].setValue("x");
+    await click("启动终端");
+    await w.get("[title=布局模板管理]").trigger("click");
+    await w.get("[aria-label=模板名称]").setValue("A");
+    await click("另存当前布局");
+    await w.get("[aria-label=模板名称]").setValue("B");
+    await click("重命名");
+    const entry = JSON.parse(localStorage.getItem(key)!)[0];
+    expect(entry.name).toBe("B");
+    expect(readLayout(entry.raw).profiles.get(2)?.distro).toBe("Debian");
+    expect(w.get(".diagram").text()).toContain("Debian");
+    await click("恢复到新工作区");
+    expect(w.findAll(".terminal-stub")).toHaveLength(4);
+    await w.get("[title=布局模板管理]").trigger("click");
+    await click("删除");
+    expect(JSON.parse(localStorage.getItem(key)!)).toHaveLength(0);
+  } finally {
+    localStorage.removeItem(key);
+    confirm.mockRestore();
+    w.unmount();
+  }
+});
+test("F7 逐行检查、修改清除提示、复制和移动保持文本", async () => {
+  vi.mocked(invoke).mockResolvedValue(["", "unexpected then"]);
+  const w = mount(Editor, {
+    props: {
+      group: { ...examples[0], commands: ["echo test", "if then"] },
+      busy: false,
+      error: "",
+      closing: false,
+    },
+  });
+  try {
+    await w.get("textarea").trigger("keydown", { key: "F7" });
+    await flushPromises();
+    expect(w.get(".diagnostic").text()).toContain("第 2 条");
+    expect(invoke).toHaveBeenCalledWith(
+      "syntax_check",
+      expect.objectContaining({ commands: ["echo test", "if then"] }),
+    );
+    await w.findAll("textarea")[1].setValue("true");
+    expect(w.find(".diagnostic").exists()).toBe(false);
+    await w.get("textarea").trigger("keydown", { ctrlKey: true, code: "KeyD" });
+    await w
+      .findAll("textarea")[1]
+      .trigger("keydown", { altKey: true, key: "ArrowDown" });
+    expect(w.findAll("textarea").map((t) => t.element.value)).toEqual([
+      "echo test",
+      "true",
+      "echo test",
+    ]);
+  } finally {
+    w.unmount();
   }
 });

@@ -2,22 +2,23 @@
 
 mod groups;
 mod history;
+mod wsl;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{mpsc, Mutex},
     thread,
 };
 use tauri::{ipc::Channel, Manager, State};
 
 #[tauri::command]
-async fn browse_wsl(path: String) -> Result<Value, String> {
-    list_wsl(&path)
+async fn browse_wsl(path: String, profile: Option<Value>) -> Result<Value, String> {
+    list_wsl(&path, profile.as_ref())
 }
-fn list_wsl(path: &str) -> Result<Value, String> {
+fn list_wsl(path: &str, profile: Option<&Value>) -> Result<Value, String> {
     if !(path == "~" || path.starts_with("~/") || path.starts_with('/'))
         || path.chars().any(char::is_control)
     {
@@ -31,7 +32,7 @@ with os.scandir(p) as items:
  rows=[dict(name=e.name,dir=e.is_dir()) for e in itertools.islice(items,2001) if e.name.isprintable()]
 rows.sort(key=lambda x:(not x['dir'],x['name'].casefold()))
 print(json.dumps(dict(path=p,parent=os.path.dirname(p),entries=rows[:2000],truncated=len(rows)>2000)))"#;
-    let output = Command::new("wsl.exe")
+    let output = wsl::command(profile)?
         .args(["--exec", "python3", "-I", "-B", "-c", script, path])
         .creation_flags(0x08000000)
         .output()
@@ -41,7 +42,7 @@ print(json.dumps(dict(path=p,parent=os.path.dirname(p),entries=rows[:2000],trunc
     }
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
-fn spawn_bridge() -> Result<std::process::Child, String> {
+fn spawn_bridge(profile: Option<&Value>) -> Result<std::process::Child, String> {
     // Stream bundled Python over stdin to avoid Windows command line size limits.
     const SOURCE: &str = concat!(
         include_str!("../../../group_model.py"),
@@ -50,7 +51,7 @@ fn spawn_bridge() -> Result<std::process::Child, String> {
         "\n",
         include_str!("../backend/bridge.py")
     );
-    let mut child = Command::new("wsl.exe")
+    let mut child = wsl::command(profile)?
         .args([
             "--exec",
             "python3",
@@ -83,6 +84,7 @@ async fn open_terminal(
     cols: u16,
     rows: u16,
     cwd: Option<String>,
+    profile: Option<Value>,
     events: Channel<Value>,
 ) -> Result<(), String> {
     let sessions = app.state::<Sessions>();
@@ -90,12 +92,12 @@ async fn open_terminal(
     if map.contains_key(&id) || map.len() >= 12 {
         return Err("终端已存在或达到 12 个会话上限".into());
     }
-    let mut child = spawn_bridge()?;
+    let mut child = spawn_bridge(profile.as_ref())?;
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     let errors = child.stderr.take().unwrap();
     let (tx, rx) = mpsc::channel::<Value>();
-    tx.send(json!({"cols":cols,"rows":rows,"cwd":cwd})).unwrap();
+    tx.send(json!({"cols":cols,"rows":rows,"cwd":cwd,"clean":profile.as_ref().and_then(|p|p["clean"].as_bool()).unwrap_or(false)})).unwrap();
     map.insert(id, tx);
     drop(map);
     thread::spawn(move || {
@@ -131,7 +133,7 @@ async fn open_terminal(
         let message = if ok {
             "会话已结束".to_string()
         } else {
-            format!("WSL 会话异常结束，请检查默认发行版与 Python 3。\r\n{details}")
+            format!("WSL 会话异常结束，请检查发行版、Linux 用户、起始目录、Bash 和 Python 3.10+。\r\n{details}")
         };
         let _ = events.send(json!({"kind":"exit","value":message}));
     });
@@ -156,6 +158,9 @@ fn main() {
             open_terminal,
             terminal_event,
             browse_wsl,
+            wsl::wsl_list,
+            wsl::wsl_probe,
+            wsl::syntax_check,
             groups::backup_cleanup,
             groups::list_backups,
             groups::read_backup,
@@ -184,15 +189,15 @@ mod tests {
     #[test]
     #[ignore = "requires WSL and Python 3"]
     fn browse_wsl_home() {
-        assert!(list_wsl("C:/tmp").is_err());
-        let home = list_wsl("~").unwrap();
+        assert!(list_wsl("C:/tmp", None).is_err());
+        let home = list_wsl("~", None).unwrap();
         assert!(home["path"].as_str().unwrap().starts_with('/'));
         assert!(home["entries"].is_array());
     }
     #[test]
     #[ignore = "requires WSL and Python 3"]
     fn windows_wsl_pty_roundtrip() {
-        let mut proc = spawn_bridge().unwrap();
+        let mut proc = spawn_bridge(None).unwrap();
         let mut input = proc.stdin.take().unwrap();
         let output = proc.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();

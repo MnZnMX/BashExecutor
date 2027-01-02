@@ -1,7 +1,10 @@
+import { validConfig } from "./profiles";
 import { keyDefaults, keyProblem } from "./shortcuts";
 import { reactive, watchEffect } from "vue";
 export const defaults = {
   ...keyDefaults,
+  searchV2: true,
+  wsl: "{}",
   auto: true,
   cleanup: false,
   keepCount: 50,
@@ -32,6 +35,7 @@ export function valid(p: Prefs) {
     ) &&
     /^(~$|~?\/)/.test(p.cwd) &&
     !/[\p{C}]/u.test(p.cwd) &&
+    validConfig(p.wsl) &&
     !keyProblem(p) &&
     range(p.archiveDays, 1, 3650) &&
     range(p.logDays, 1, 3650) &&
@@ -52,12 +56,26 @@ export function read() {
       auto: localStorage.getItem("auto") !== "false",
       ...data,
     };
-    // An existing custom key takes priority over the new search default.
     if (
-      data.searchTerminal === undefined &&
-      Object.values(data).includes(defaults.searchTerminal)
-    )
-      value.searchTerminal = "";
+      !data.searchV2 &&
+      data.findGroup === "Ctrl+Shift+F" &&
+      (data.searchTerminal === undefined ||
+        data.searchTerminal === "Ctrl+Shift+G")
+    ) {
+      value.findGroup = defaults.findGroup;
+      value.searchTerminal = defaults.searchTerminal;
+      if (
+        Object.entries(data).some(
+          ([k, v]) => k !== "searchTerminal" && v === defaults.findGroup,
+        )
+      )
+        value.findGroup = "";
+    } else
+      for (const k of ["findGroup", "searchTerminal"] as const) {
+        if (data[k] === undefined && Object.values(data).includes(defaults[k]))
+          value[k] = "";
+      }
+    value.searchV2 = true;
     if (valid(value)) return value;
   } catch {}
   return { ...defaults };
@@ -65,7 +83,8 @@ export function read() {
 export const prefs = reactive<Prefs>(read());
 export function apply(p: Prefs) {
   if (keyProblem(p)) throw Error(keyProblem(p));
-  if (!valid(p)) throw Error("请检查目录、字号、回滚、超时、日志和备份范围");
+  if (!valid(p))
+    throw Error("请检查 WSL 配置、目录、字号、回滚、超时、日志和备份范围");
   localStorage.setItem(key, JSON.stringify(p));
   Object.assign(prefs, p);
 }

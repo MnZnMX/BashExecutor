@@ -2,7 +2,9 @@
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Folder, File } from "lucide-vue-next";
-const props = defineProps<{ path: string; dir: boolean }>();
+import { prefs } from "./preferences";
+import { profile, type Profile } from "./profiles";
+const props = defineProps<{ profile?: Profile; path: string; dir: boolean }>();
 const emit = defineEmits<{ close: []; choose: [path: string] }>();
 type Listing = {
   path: string;
@@ -20,7 +22,10 @@ async function browse(path: string) {
   pending.value = true;
   error.value = "";
   try {
-    const result = await invoke<Listing>("browse_wsl", { path });
+    const result = await invoke<Listing>("browse_wsl", {
+      path,
+      profile: props.profile ?? profile(prefs),
+    });
     data.value = result;
     address.value = result.path;
     filter.value = "";

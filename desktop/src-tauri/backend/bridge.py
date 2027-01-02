@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 import pty
+import pwd
 import select
 import signal
 import struct
@@ -73,6 +74,11 @@ def run():
     scheduler = Scheduler(pid, master, control, emit)
     decode = codecs.getincrementaldecoder("utf-8")("replace")
     emit("distro", os.environ.get("WSL_DISTRO_NAME", "Linux"))
+    try:
+        emit("identity", dict(user=pwd.getpwuid(os.getuid()).pw_name,
+                              distro=os.environ.get("WSL_DISTRO_NAME", "")))
+    except KeyError:
+        pass
     buffer = status = b""
     outstanding = 0
     os.set_blocking(master, False)
