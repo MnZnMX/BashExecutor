@@ -52,6 +52,7 @@ pub fn store(terminal: u32, data: Value) -> Result<String, String> {
 }
 fn read(dir: &Path, id: &str) -> io::Result<Value> {
     let path = file(dir, id)?;
+    plain_file(&path)?;
     let mut record: Value = serde_json::from_slice(&fs::read(&path)?)?;
     if record["id"] != id || !record["job"]["groups"].is_array() || !record["attempts"].is_array() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "历史文件损坏"));
@@ -119,7 +120,9 @@ fn remove(dir: &Path, id: &str, whole: bool) -> io::Result<()> {
 }
 #[tauri::command]
 pub async fn history_list() -> Result<Value, String> {
-    list(&root()?).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(|| list(&root()?).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub async fn history_detail(id: String) -> Result<Value, String> {
@@ -323,12 +326,16 @@ pub async fn history_policy(
     execute: bool,
     expected: Option<Value>,
 ) -> Result<Value, String> {
-    let _guard = LOG_LOCK.lock().map_err(|_| "日志锁异常")?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    maintain(&root()?, &policy, execute, expected, now).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = LOG_LOCK.lock().map_err(|_| "日志锁异常")?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        maintain(&root()?, &policy, execute, expected, now).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[cfg(test)]
 mod tests {

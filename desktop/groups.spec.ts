@@ -1839,3 +1839,83 @@ test("命令库读取失败暂停编辑，重试读取正常数据后恢复", as
     w.unmount();
   }
 });
+
+import { scheduleMaintenance } from "./src/logPolicy";
+test("历史列表分段显示、全量搜索，合并密集保存通知", async () => {
+  const records = Array.from({ length: 2000 }, (_, i) => ({
+    id: String(i + 1),
+    start: Date.now() - i,
+    ms: 5,
+    done: 1,
+    terminal: 1,
+    result: "成功",
+    bytes: 0,
+    job: {
+      groups: [{ ...examples[0], name: "记录-" + (i + 1), commands: ["pwd"] }],
+      bindings: [{}],
+    },
+  }));
+  const list = vi.fn(() => ({ records, skipped: 0, folder: "logs/desktop" }));
+  vi.mocked(invoke).mockImplementation(async (name, args: any) => {
+    if (name === "read_groups") return raw;
+    if (name === "history_list") return list();
+    if (name === "history_detail")
+      return { ...records[Number(args.id) - 1], attempts: [] };
+    throw Error(String(name));
+  });
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    await w
+      .findAll("button")
+      .find((b) => b.text() === "执行历史与日志")!
+      .trigger("click");
+    await flushPromises();
+    expect(w.findAll(".past-item")).toHaveLength(80);
+    await w.get(".more-history").trigger("click");
+    expect(w.findAll(".past-item")).toHaveLength(160);
+    await w.get("#past input").setValue("记录-2000");
+    await flushPromises();
+    expect(w.findAll(".past-item")).toHaveLength(1);
+    expect(w.get(".past-item").text()).toContain("记录-2000");
+    const initial = list.mock.calls.length;
+    vi.useFakeTimers();
+    for (let i = 0; i < 200; i++)
+      window.dispatchEvent(new Event("history-saved"));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(list.mock.calls.length).toBe(initial + 1);
+    await w.get("[title=返回终端]").trigger("click");
+    window.dispatchEvent(new Event("history-saved"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(list.mock.calls.length).toBe(initial + 1);
+  } finally {
+    w.unmount();
+    vi.useRealTimers();
+  }
+});
+test("多终端维护任务只允许一个扫描，等待时重新检查开关", async () => {
+  vi.useFakeTimers();
+  let resolve!: (x: unknown[]) => void;
+  const p = { ...defaults, autoArchive: true };
+  const fail = vi.fn();
+  vi.mocked(invoke).mockImplementation(() => new Promise((r) => (resolve = r)));
+  try {
+    for (let i = 0; i < 100; i++) scheduleMaintenance(p, fail);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 100; i++) scheduleMaintenance(p, fail);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    resolve([]);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    resolve([]);
+    scheduleMaintenance(p, fail);
+    p.autoArchive = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(fail).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

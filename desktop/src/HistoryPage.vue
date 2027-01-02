@@ -5,6 +5,7 @@ import {
   ref,
   nextTick,
   watch,
+  shallowRef,
   onMounted,
   onBeforeUnmount,
 } from "vue";
@@ -57,7 +58,7 @@ const emit = defineEmits<{
   review: [job: Job];
   latest: [groups: Group[], parent: string];
 }>();
-const runs = ref<Run[]>([]),
+const runs = shallowRef<Run[]>([]),
   detail = ref<Detail>(),
   folder = ref(""),
   query = ref(""),
@@ -75,22 +76,26 @@ const elapsed = (ms: number) => (ms / 1000).toFixed(2) + " 秒";
 const size = (n: number | null) =>
   n === null ? "已清理" : n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KiB";
 const title = (r: Run) => r.job.groups.map((g) => g.name).join(" → ");
+const needle = computed(() => query.value.trim().toLowerCase());
+const shown = ref(80);
+watch([query, days, filter], () => (shown.value = 80));
 const results = computed(() =>
   runs.value.filter(
     (r) =>
       (!filter.value || r.result === filter.value) &&
       (!days.value || r.start >= Date.now() - days.value * 86400000) &&
-      [
-        title(r),
-        r.distro,
-        "终端 " + r.terminal,
-        r.cwd,
-        ...r.job.groups.flatMap((g) => g.commands),
-        JSON.stringify(r.job.bindings),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(query.value.trim().toLowerCase()),
+      (!needle.value ||
+        [
+          title(r),
+          r.distro,
+          "终端 " + r.terminal,
+          r.cwd,
+          ...r.job.groups.flatMap((g) => g.commands),
+          JSON.stringify(r.job.bindings),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(needle.value)),
   ),
 );
 const steps = computed(
@@ -209,25 +214,50 @@ async function refresh(force = false) {
 watch(results, (list) => {
   if (!list.some((r) => r.id === detail.value?.id)) void select(list[0]?.id);
 });
-let changed = false;
-function update() {
-  if (props.active) void refresh(true);
-  else changed = true;
+// Combine bursts across terminals. Allow only one automatic directory scan at a time.
+let changed = false,
+  pending = false,
+  scanning = false,
+  timer: number | undefined,
+  disposed = false;
+function update(e: Event) {
+  changed ||= e.type === "history-updated";
+  if (!props.active || disposed) return;
+  pending = true;
+  if (!scanning && timer === undefined) timer = window.setTimeout(reload, 500);
 }
-function reload() {
-  if (props.active) {
-    void refresh(changed);
-    changed = false;
+async function reload() {
+  window.clearTimeout(timer);
+  timer = undefined;
+  if (!props.active || disposed) return;
+  if (scanning) {
+    pending = true;
+    return;
+  }
+  scanning = true;
+  pending = false;
+  const force = changed;
+  changed = false;
+  try {
+    await refresh(force);
+  } finally {
+    scanning = false;
+    if (pending && props.active && !disposed)
+      timer = window.setTimeout(reload, 500);
   }
 }
 watch(() => props.active, reload);
 onMounted(() => {
   reload();
-  window.addEventListener("history-saved", reload);
+  window.addEventListener("history-saved", update);
   window.addEventListener("history-updated", update);
 });
 onBeforeUnmount(() => {
-  window.removeEventListener("history-saved", reload);
+  disposed = true;
+  window.clearTimeout(timer);
+  listing++;
+  request++;
+  window.removeEventListener("history-saved", update);
   window.removeEventListener("history-updated", update);
 });
 const compareId = ref(""),
@@ -489,7 +519,7 @@ function stepMenu(e: MouseEvent, i: number) {
         <button
           class="past-item"
           @contextmenu="historyMenu($event, r.id)"
-          v-for="r in results"
+          v-for="r in results.slice(0, shown)"
           :key="r.id"
           :class="{ chosen: detail?.id === r.id }"
           @click="select(r.id)"
@@ -507,6 +537,13 @@ function stepMenu(e: MouseEvent, i: number) {
               r.archived ? " · 已归档" : r.bytes === null ? " · 已清理" : ""
             }}</small
           >
+        </button>
+        <button
+          v-if="shown < results.length"
+          class="more-history"
+          @click="shown += 80"
+        >
+          加载更多 · 剩余 {{ results.length - shown }} 条
         </button>
       </div>
       <button v-if="detail" @click="tab = '日志文件'">

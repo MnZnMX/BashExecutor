@@ -139,3 +139,43 @@ test("终端右键区分标题和正文，复制选中内容，多行粘贴须�
     vi.unstubAllGlobals();
   }
 });
+
+test("快速关闭启动中的终端 100 次，忽略迟到消息并释放监听器和连接", async () => {
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect = disconnect;
+    },
+  );
+  const add = vi.spyOn(window, "addEventListener");
+  const remove = vi.spyOn(window, "removeEventListener");
+  mock.invoke.mockClear();
+  try {
+    for (let i = 0; i < 100; i++) {
+      const id = i + 1;
+      const w = mount(TerminalPane, {
+        props: { id, title: "并发会话", active: false, zoom: false },
+        global: { stubs: { teleport: true } },
+      });
+      const channel = mock.invoke.mock.calls.at(-1)![1].events;
+      w.unmount();
+      channel.onmessage({ kind: "state", value: { phase: "ready" } });
+      expect(w.emitted("status")).toBeUndefined();
+    }
+    await flushPromises();
+    expect(disconnect).toHaveBeenCalledTimes(100);
+    const opens = add.mock.calls.filter(([n]) => n === "terminal-search");
+    const closes = remove.mock.calls.filter(([n]) => n === "terminal-search");
+    expect(opens).toHaveLength(100);
+    expect(closes.map((c) => c[1])).toEqual(opens.map((c) => c[1]));
+    expect(
+      mock.invoke.mock.calls.filter(([, a]) => a.event?.kind === "close"),
+    ).toHaveLength(100);
+  } finally {
+    add.mockRestore();
+    remove.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});

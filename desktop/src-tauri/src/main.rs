@@ -88,18 +88,30 @@ async fn open_terminal(
     events: Channel<Value>,
 ) -> Result<(), String> {
     let sessions = app.state::<Sessions>();
-    let mut map = sessions.0.lock().unwrap();
-    if map.contains_key(&id) || map.len() >= 12 {
-        return Err("终端已存在或达到 12 个会话上限".into());
+    let (tx, rx) = mpsc::channel::<Value>();
+    tx.send(json!({"cols":cols,"rows":rows,"cwd":cwd,"clean":profile.as_ref().and_then(|p|p["clean"].as_bool()).unwrap_or(false)})).unwrap();
+    // Reserve capacity atomically, but never hold the input/ACK lock across a WSL cold start.
+    {
+        let mut map = sessions.0.lock().unwrap();
+        if map.contains_key(&id) || map.len() >= 12 {
+            return Err("终端已存在或达到 12 个会话上限".into());
+        }
+        map.insert(id, tx);
     }
-    let mut child = spawn_bridge(profile.as_ref())?;
+    let started = tauri::async_runtime::spawn_blocking(move || spawn_bridge(profile.as_ref()))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|result| result);
+    let mut child = match started {
+        Ok(child) => child,
+        Err(err) => {
+            sessions.0.lock().unwrap().remove(&id);
+            return Err(err);
+        }
+    };
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     let errors = child.stderr.take().unwrap();
-    let (tx, rx) = mpsc::channel::<Value>();
-    tx.send(json!({"cols":cols,"rows":rows,"cwd":cwd,"clean":profile.as_ref().and_then(|p|p["clean"].as_bool()).unwrap_or(false)})).unwrap();
-    map.insert(id, tx);
-    drop(map);
     thread::spawn(move || {
         for message in rx {
             if writeln!(input, "{message}").is_err() {
@@ -110,7 +122,10 @@ async fn open_terminal(
     let stderr = thread::spawn(move || {
         use std::io::Read;
         let mut data = Vec::new();
-        let _ = BufReader::new(errors).take(32768).read_to_end(&mut data);
+        let mut stream = BufReader::new(errors);
+        let _ = stream.by_ref().take(32768).read_to_end(&mut data);
+        // Bound diagnostics, but keep draining stderr so the child can always exit.
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
         String::from_utf8_lossy(&data).replace('\0', "")
     });
     thread::spawn(move || {
@@ -193,6 +208,18 @@ mod tests {
         let home = list_wsl("~", None).unwrap();
         assert!(home["path"].as_str().unwrap().starts_with('/'));
         assert!(home["entries"].is_array());
+    }
+    #[test]
+    #[ignore = "requires WSL and Python 3"]
+    fn parallel_reopen() {
+        // Exercise the actual Windows stdio bootstrap and shutdown across repeated waves.
+        for _ in 0..4 {
+            thread::scope(|scope| {
+                for _ in 0..3 {
+                    scope.spawn(windows_wsl_pty_roundtrip);
+                }
+            });
+        }
     }
     #[test]
     #[ignore = "requires WSL and Python 3"]

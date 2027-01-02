@@ -1,6 +1,6 @@
 {
   "productName": "BashExecutor",
-  "version": "2.0.0-alpha.15",
+  "version": "2.0.0-alpha.16",
   "identifier": "io.github.mnznmx.bashexecutor",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -26,9 +26,13 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "MnZnMX",
+    "homepage": "https://github.com/MnZnMX/BashExecutor",
     "useLocalToolsDir": true,
     "windows": {
+      "allowDowngrades": false,
       "nsis": {
+        "installerHooks": "installer-hooks.nsh",
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": true

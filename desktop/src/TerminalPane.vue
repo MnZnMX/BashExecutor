@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import ContextMenu from "./ContextMenu.vue";
-import { manageLogs } from "./logPolicy";
+import { scheduleMaintenance } from "./logPolicy";
 import { prefs } from "./preferences";
 import {
   startPath,
@@ -244,16 +244,12 @@ channel.onmessage = ({ kind, value }) => {
   if (kind === "saved") {
     window.dispatchEvent(new Event("history-saved"));
     if (prefs.autoArchive || prefs.autoCleanLogs)
-      void manageLogs(prefs, true)
-        .then((rows) => {
-          if (rows.length) window.dispatchEvent(new Event("history-updated"));
-        })
-        .catch((e) => {
-          if (!disposed) {
-            failed.value = true;
-            message.value = "日志维护失败：" + String(e);
-          }
-        });
+      scheduleMaintenance(prefs, (e) => {
+        if (!disposed) {
+          failed.value = true;
+          message.value = "日志维护失败：" + String(e);
+        }
+      });
   }
   if (kind === "archive_error") term.writeln("\r\n历史保存失败：" + value);
   if (kind === "result") {
