@@ -6,6 +6,7 @@ export const defaults = {
   searchV2: true,
   wsl: "{}",
   auto: true,
+  restoreSpaces: false,
   cleanup: false,
   keepCount: 50,
   keepDays: 30,

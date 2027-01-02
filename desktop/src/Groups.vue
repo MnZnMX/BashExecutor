@@ -1106,6 +1106,7 @@ function affected(name: string) {
       />
       <Editor
         v-else
+        :active="activePage === p.id"
         v-show="activePage === p.id"
         :group="p.groups[0]"
         :source="p.source"

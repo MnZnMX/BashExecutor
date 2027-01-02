@@ -2,7 +2,7 @@
 import { vAutoSelect } from "./autofocus";
 import ContextMenu from "./ContextMenu.vue";
 import { actions, chord } from "./shortcuts";
-import { computed, ref, onBeforeUnmount } from "vue";
+import { computed, ref, onBeforeUnmount, watch, nextTick } from "vue";
 import {
   SquareTerminal,
   Plus,
@@ -40,6 +40,8 @@ type Pane = {
 import {
   arrange,
   layoutKey,
+  sessionKey,
+  readSession,
   readLayout,
   leaves,
   type Branch,
@@ -68,8 +70,40 @@ void getCurrentWindow().onCloseRequested((event) => {
     )
   ) {
     event.preventDefault();
+    return;
+  }
+  if (prefs.restoreSpaces) {
+    try {
+      if (spaces.value.length) {
+        const data = JSON.stringify({
+          active: spaces.value.findIndex((w) => w.id === current.value),
+          tabs: spaces.value.map(snapshot),
+        });
+        readSession(data);
+        localStorage.setItem(sessionKey, data);
+      } else localStorage.removeItem(sessionKey);
+    } catch (e) {
+      if (!confirm("工作区保存失败，仍要退出吗？" + String(e)))
+        event.preventDefault();
+    }
   }
 });
+watch(
+  () => prefs.restoreSpaces,
+  (on) => {
+    if (!on)
+      try {
+        localStorage.removeItem(sessionKey);
+      } catch {
+        alert("无法清除自动快照");
+      }
+  },
+);
+function nextName() {
+  let n = 1;
+  while (spaces.value.some((w) => w.name === "工作区 " + n)) n++;
+  return "工作区 " + n;
+}
 let next = 0;
 function add(
   axis?: "x" | "y",
@@ -101,7 +135,13 @@ function add(
     w.focus = id;
     w.zoom = false;
   } else {
-    spaces.value.push({ id, root: id, focus: id, zoom: false });
+    spaces.value.push({
+      id,
+      name: nextName(),
+      root: id,
+      focus: id,
+      zoom: false,
+    });
     library.value?.terminal();
     current.value = id;
   }
@@ -190,11 +230,13 @@ function close(p: Pane) {
   }
   const root = remove(w.root);
   if (root === null) {
+    const position = spaces.value.indexOf(w);
     spaces.value = spaces.value.filter((x) => x.id !== w.id);
-    current.value = spaces.value.at(-1)?.id ?? 0;
+    current.value =
+      spaces.value[Math.min(position, spaces.value.length - 1)]?.id ?? 0;
   } else {
     w.root = root;
-    w.focus = leaves(root)[0];
+    if (w.focus === p.id) w.focus = leaves(root)[0];
     w.zoom = false;
   }
   panes.value = panes.value.filter((x) => x.id !== p.id);
@@ -254,6 +296,7 @@ function snapshot(w: Workspace) {
   const profiles = Object.fromEntries(list.map((p) => [p.id, p.profile]));
   return JSON.stringify({
     root: w.root,
+    zoom: w.zoom,
     name: w.name,
     focus: w.focus,
     titles,
@@ -269,6 +312,35 @@ function saveLayout(w: Workspace) {
   } catch (e) {
     alert(String(e));
   }
+}
+function rebuild(saved: ReturnType<typeof readLayout>) {
+  const map = new Map<number, number>();
+  for (const [old, title] of saved.titles) {
+    const id = ++next;
+    map.set(old, id);
+    panes.value.push({
+      id,
+      profile: saved.profiles.get(old) ?? profile(prefs),
+      title: title || "终端",
+      custom: !!title,
+      status: fresh(),
+      path: "",
+      distro: "",
+      done: false,
+    });
+  }
+  function build(t: Tree): Tree {
+    return typeof t === "number"
+      ? map.get(t)!
+      : { ...t, a: build(t.a), b: build(t.b) };
+  }
+  spaces.value.push({
+    id: next,
+    name: saved.name || nextName(),
+    root: build(saved.root),
+    focus: map.get(saved.focus)!,
+    zoom: saved.zoom,
+  });
 }
 function restore(template?: string) {
   try {
@@ -290,33 +362,7 @@ function restore(template?: string) {
       )
     )
       return;
-    const map = new Map<number, number>();
-    for (const [old, title] of saved.titles) {
-      const id = ++next;
-      map.set(old, id);
-      panes.value.push({
-        id,
-        profile: saved.profiles.get(old) ?? profile(prefs),
-        title: title || "终端",
-        custom: !!title,
-        status: fresh(),
-        path: "",
-        distro: "",
-        done: false,
-      });
-    }
-    function build(t: Tree): Tree {
-      return typeof t === "number"
-        ? map.get(t)!
-        : { ...t, a: build(t.a), b: build(t.b) };
-    }
-    spaces.value.push({
-      id: next,
-      name: saved.name,
-      root: build(saved.root),
-      focus: map.get(saved.focus)!,
-      zoom: false,
-    });
+    rebuild(saved);
     templates.value = false;
     current.value = next;
     library.value?.terminal();
@@ -339,9 +385,12 @@ function closeWorkspace(w: Workspace) {
     )
   )
     return;
+  const position = spaces.value.indexOf(w);
   panes.value = panes.value.filter((p) => !ids.includes(p.id));
   spaces.value = spaces.value.filter((x) => x.id !== w.id);
-  if (current.value === w.id) current.value = spaces.value.at(-1)?.id ?? 0;
+  if (current.value === w.id)
+    current.value =
+      spaces.value[Math.min(position, spaces.value.length - 1)]?.id ?? 0;
 }
 function workspaceMenu(e: MouseEvent, w?: Workspace) {
   const actions: [string, () => void][] = [["新建工作区", () => add()]];
@@ -355,6 +404,12 @@ function workspaceMenu(e: MouseEvent, w?: Workspace) {
     ["布局模板管理", () => (templates.value = true)],
     ["选择发行版启动", () => (starting.value = prefs.wsl)],
   );
+  if (w) {
+    const i = spaces.value.indexOf(w);
+    if (i > 0) actions.push(["向左移动标签", () => moveTab(w.id, i - 1)]);
+    if (i < spaces.value.length - 1)
+      actions.push(["向右移动标签", () => moveTab(w.id, i + 1)]);
+  }
   if (w) actions.push(["关闭工作区", () => closeWorkspace(w)]);
   menu.value?.show(e, actions);
 }
@@ -432,7 +487,72 @@ function keydown(e: KeyboardEvent) {
 }
 window.addEventListener("keydown", keydown, true);
 onBeforeUnmount(() => window.removeEventListener("keydown", keydown, true));
-if (prefs.auto) add();
+function startup() {
+  if (prefs.restoreSpaces)
+    try {
+      const raw = localStorage.getItem(sessionKey);
+      if (raw) {
+        const { tabs, active } = readSession(raw);
+        tabs.forEach(rebuild);
+        current.value = spaces.value[active].id;
+        return;
+      }
+    } catch (e) {
+      alert("无法恢复上次工作区，将按常规启动设置打开。" + String(e));
+    }
+  if (prefs.auto) add();
+}
+const strip = ref<HTMLElement>(),
+  moving = ref(0),
+  gap = ref(-1);
+function reveal(id: number) {
+  nextTick(() =>
+    strip.value
+      ?.querySelector<HTMLElement>('[data-space="' + id + '"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" }),
+  );
+}
+watch([current, editing], () => {
+  if (!editing.value && !dragging.value.length) reveal(current.value);
+});
+function moveTab(id: number, to: number) {
+  const from = spaces.value.findIndex((w) => w.id === id);
+  if (from < 0 || to < 0 || to >= spaces.value.length || from === to) return;
+  const [w] = spaces.value.splice(from, 1);
+  spaces.value.splice(to, 0, w);
+  reveal(id);
+}
+function startTab(e: DragEvent, id: number) {
+  moving.value = id;
+  gap.value = -1;
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("application/x-be-workspace", String(id));
+  }
+}
+function resetTab() {
+  moving.value = 0;
+  gap.value = -1;
+}
+function overTab(e: DragEvent, i: number, drop = false) {
+  if (!moving.value) return;
+  e.preventDefault();
+  const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const at = i + Number(e.clientX >= box.left + box.width / 2);
+  const from = spaces.value.findIndex((w) => w.id === moving.value);
+  gap.value = at === from || at === from + 1 ? -1 : at;
+  if (drop) {
+    moveTab(moving.value, at - Number(from < at));
+    resetTab();
+  } else if (strip.value) {
+    const r = strip.value.getBoundingClientRect();
+    if (r.width > 0)
+      strip.value.scrollLeft +=
+        e.clientX < r.left + 28 ? -24 : e.clientX > r.right - 28 ? 24 : 0;
+  }
+}
+startup();
+reveal(current.value);
 </script>
 
 <template>
@@ -493,7 +613,7 @@ if (prefs.auto) add();
     </form>
   </div>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α13</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α14</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
     <div
@@ -519,21 +639,45 @@ if (prefs.auto) add();
   </aside>
   <main>
     <nav @contextmenu="workspaceMenu($event)">
-      <div class="tabs">
+      <div
+        class="tabs"
+        ref="strip"
+        @dragleave="
+          !strip?.contains($event.relatedTarget as Node | null) && (gap = -1)
+        "
+      >
         <button
           v-for="(w, i) in spaces"
           :key="w.id"
+          class="space-tab"
+          draggable="true"
+          :data-space="w.id"
+          :title="w.name + ' · 拖动排序，Alt + ← / → 移动'"
+          @dragstart="startTab($event, w.id)"
+          @dragover="overTab($event, i)"
+          @drop="overTab($event, i, true)"
+          @dragend="resetTab"
+          @keydown.alt.left.exact.prevent="moveTab(w.id, i - 1)"
+          @keydown.alt.right.exact.prevent="moveTab(w.id, i + 1)"
           @dragenter="
             dragging.length && (library?.terminal(), (current = w.id))
           "
           @contextmenu.stop="workspaceMenu($event, w)"
-          :class="{ active: !editing && w.id === current }"
+          :class="{
+            active: !editing && w.id === current,
+            sorting: moving === w.id,
+            before: gap === i,
+            after: gap === spaces.length && i === spaces.length - 1,
+          }"
           @click="
             library?.terminal();
             current = w.id;
+            reveal(w.id);
           "
         >
-          <SquareTerminal />{{ w.name || "工作区 " + (i + 1) }}
+          <SquareTerminal /><span class="ellipsis">{{
+            w.name || "工作区 " + (i + 1)
+          }}</span>
           <small
             v-if="
               panes.some(

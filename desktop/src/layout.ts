@@ -8,6 +8,29 @@ export type Workspace = {
   focus: number;
   zoom: boolean;
 };
+export const sessionKey = "be.workspaces.v1";
+export function readSession(raw: string) {
+  const data = JSON.parse(raw);
+  if (
+    !Array.isArray(data?.tabs) ||
+    !data.tabs.length ||
+    data.tabs.length > 12 ||
+    !Number.isInteger(data.active) ||
+    data.active < 0 ||
+    data.active >= data.tabs.length
+  )
+    throw Error("工作区快照无效");
+  let count = 0;
+  const tabs = data.tabs.map((item: unknown) => {
+    if (typeof item !== "string") throw Error("工作区格式无效");
+    const layout = readLayout(item);
+    count += layout.titles.size;
+    if (count > 12 || layout.profiles.size !== layout.titles.size)
+      throw Error("终端数量或启动配置异常");
+    return layout;
+  }) as ReturnType<typeof readLayout>[];
+  return { tabs, active: data.active as number };
+}
 export const layoutKey = "be.layout.v1";
 export function leaves(t: Tree): number[] {
   return typeof t === "number" ? [t] : [...leaves(t.a), ...leaves(t.b)];
@@ -64,6 +87,7 @@ export function readLayout(raw: string) {
     titles,
     name: name(data.name),
     focus: Number(data.focus),
+    zoom: data.zoom === true,
   };
 }
 export function arrange(root?: Tree) {

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { profile, describe } from "./profiles";
+import { Undo2, Redo2, Search, X } from "lucide-vue-next";
+import { editFind } from "./editFind";
+import { editHistory } from "./editHistory";
+import { onBeforeUnmount } from "vue";
 import WslPicker from "./WslPicker.vue";
 import ContextMenu from "./ContextMenu.vue";
 import { prefs } from "./preferences";
@@ -30,6 +34,7 @@ import {
 } from "./groups";
 const menu = ref<InstanceType<typeof ContextMenu>>();
 const props = defineProps<{
+  active?: boolean;
   group: Group;
   source?: Group;
   busy: boolean;
@@ -98,6 +103,88 @@ const state = computed(() =>
     rules.value,
   ]),
 );
+const {
+  finding,
+  replacing,
+  query,
+  replacement,
+  exact,
+  enabledOnly,
+  index,
+  search,
+  message,
+  hits,
+  current,
+  results,
+  parts,
+  open,
+  close,
+  step,
+  substitute,
+} = editFind(rows, list);
+const { back, forward, travel, input, boundary } = editHistory(state, (raw) => {
+  const [n, m, c, t, r, d, k] = JSON.parse(raw);
+  name.value = n;
+  mode.value = m;
+  cwd.value = c;
+  timeout.value = t;
+  rows.value = r;
+  defaults.value = Object.assign(Object.create(null), d);
+  rules.value = Object.assign(Object.create(null), k);
+  message.value = "";
+});
+function keys(e: KeyboardEvent) {
+  if (
+    e.defaultPrevented ||
+    e.isComposing ||
+    props.busy ||
+    browseKey.value ||
+    props.closing ||
+    e.altKey ||
+    e.metaKey
+  )
+    return;
+  const k = (e.key || "").toLowerCase();
+  if (
+    ["arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end"].includes(
+      k,
+    )
+  )
+    boundary();
+  if (e.ctrlKey && !e.shiftKey && (k === "f" || k === "h")) {
+    e.preventDefault();
+    open(k === "h");
+    return;
+  }
+  if (finding.value && k === "escape") {
+    e.preventDefault();
+    close();
+    return;
+  }
+  if (finding.value && k === "f3") {
+    e.preventDefault();
+    step(e.shiftKey ? -1 : 1);
+    return;
+  }
+  if ((e.target as HTMLElement)?.closest?.(".edit-find input")) return;
+  if (e.ctrlKey && (k === "z" || k === "y")) {
+    e.preventDefault();
+    travel(k === "y" || e.shiftKey);
+  }
+}
+function globalKey(e: KeyboardEvent) {
+  if (
+    !props.active ||
+    document.querySelector(".shade,.menu-back") ||
+    (e.target as HTMLElement)?.closest?.(
+      "input,textarea,select,.editor,[contenteditable=true]",
+    )
+  )
+    return;
+  keys(e);
+}
+window.addEventListener("keydown", globalKey);
+onBeforeUnmount(() => window.removeEventListener("keydown", globalKey));
 const checking = ref(false),
   diagnostics = ref<string[]>([]),
   checkError = ref("");
@@ -221,6 +308,7 @@ function submit(trial = false, exit = false) {
     if (other.length)
       g.controls = Object.fromEntries(other.map((p) => [p.key, config(p.key)]));
     validate([g]);
+    boundary();
     if (trial) {
       if (!enabled(g).length) throw Error("请至少启用一条命令");
       emit("trial", g);
@@ -326,18 +414,13 @@ function rowMenu(e: MouseEvent, i: number) {
       }
     };
     actions.unshift(
+      ["撤销", () => travel()],
+      ["重做", () => travel(true)],
       [
-        "撤销",
+        "查找与替换",
         () => {
           field.focus();
-          document.execCommand("undo");
-        },
-      ],
-      [
-        "重做",
-        () => {
-          field.focus();
-          document.execCommand("redo");
+          open(true);
         },
       ],
       ["粘贴", () => clipboard("粘贴")],
@@ -362,6 +445,10 @@ function rowMenu(e: MouseEvent, i: number) {
   <section
     :inert="busy"
     class="studio editor"
+    @keydown="keys"
+    @input.capture="input"
+    @pointerdown="boundary"
+    @focusin="boundary"
     @keydown.f7.prevent="syntax"
     @keydown.ctrl.s.exact.prevent="!browseKey && submit()"
   >
@@ -413,6 +500,27 @@ function rowMenu(e: MouseEvent, i: number) {
             >{{ rows.filter((r) => r.on).length }} /
             {{ rows.length }} 启用</small
           ><span class="spacer" />
+          <button
+            title="撤销 (Ctrl+Z)"
+            :disabled="!back.length"
+            @click="travel()"
+          >
+            <Undo2 />
+          </button>
+          <button
+            title="重做 (Ctrl+Y)"
+            :disabled="!forward.length"
+            @click="travel(true)"
+          >
+            <Redo2 />
+          </button>
+          <button
+            title="查找与替换 (Ctrl+H)"
+            :class="{ chosen: finding }"
+            @click="finding ? close() : open(true)"
+          >
+            <Search />
+          </button>
           <small
             v-if="diagnostics.length"
             :class="diagnostics.some(Boolean) ? 'bad' : 'mint'"
@@ -434,6 +542,84 @@ function rowMenu(e: MouseEvent, i: number) {
           </button>
           <button @click="add()"><Plus />添加命令</button>
         </div>
+        <div class="edit-find" v-if="finding">
+          <div class="row">
+            <input
+              ref="search"
+              class="spacer"
+              aria-label="查找命令"
+              placeholder="查找命令正文"
+              v-model="query"
+              @keydown.enter="
+                if (!$event.isComposing) {
+                  $event.preventDefault();
+                  step($event.shiftKey ? -1 : 1);
+                }
+              "
+            />
+            <small aria-live="polite">{{
+              query
+                ? hits.length
+                  ? index + 1 + " / " + hits.length
+                  : "无匹配"
+                : "输入关键词"
+            }}</small>
+            <button
+              title="区分大小写"
+              :aria-pressed="exact"
+              :class="{ chosen: exact }"
+              @click="exact = !exact"
+            >
+              Aa
+            </button>
+            <button
+              title="上一处 (Shift+Enter)"
+              :disabled="!hits.length"
+              @click="step(-1)"
+            >
+              <ChevronUp />
+            </button>
+            <button
+              title="下一处 (Enter)"
+              :disabled="!hits.length"
+              @click="step(1)"
+            >
+              <ChevronDown />
+            </button>
+            <button title="关闭查找 (Esc)" @click="close"><X /></button>
+          </div>
+          <div class="row">
+            <button :aria-expanded="replacing" @click="replacing = !replacing">
+              {{ replacing ? "收起替换" : "展开替换" }}
+            </button>
+            <label class="option"
+              ><input type="checkbox" v-model="enabledOnly" />仅启用项</label
+            >
+            <small v-if="current">第 {{ current.row + 1 }} 条</small>
+            <small class="mint">{{ message }}</small>
+          </div>
+          <small class="warn" v-if="results.overflow"
+            >匹配数超过 10 万处，请缩小查找范围。</small
+          >
+          <div class="row" v-if="replacing">
+            <input
+              class="spacer"
+              aria-label="替换内容"
+              placeholder="替换为（留空删除匹配文本）"
+              v-model="replacement"
+              @keydown.enter="
+                if (!$event.isComposing) {
+                  $event.preventDefault();
+                  substitute();
+                }
+              "
+            />
+            <button :disabled="!hits.length" @click="substitute()">替换</button>
+            <button :disabled="!hits.length" @click="substitute(true)">
+              全部替换
+            </button>
+          </div>
+        </div>
         <div class="line-list" ref="list" v-on="events">
           <small class="bad" v-if="checkError">{{ checkError }}</small>
           <div
@@ -446,7 +632,7 @@ function rowMenu(e: MouseEvent, i: number) {
             @contextmenu="rowMenu($event, i)"
             v-for="(r, i) in rows"
             :key="r.id"
-            :class="{ muted: !r.on }"
+            :class="{ muted: !r.on, found: current?.row === i }"
           >
             <div class="row">
               <span
@@ -486,10 +672,18 @@ function rowMenu(e: MouseEvent, i: number) {
                 :aria-label="'命令 ' + (i + 1)"
                 v-model="r.text"
                 @paste="paste($event, i)"
-                title="Enter 插入 · Ctrl+D 复制 · Alt+↑/↓ 移动 · F7 检查"
+                title="Ctrl+F 查找 · Ctrl+H 替换 · Enter 插入 · Ctrl+D 复制 · Alt+↑/↓ 移动 · F7 检查"
                 @keydown="editKey($event, i)"
               ></textarea>
-              <div aria-hidden="true">
+              <div aria-hidden="true" v-if="results.byRow.has(i)">
+                <template v-for="(piece, j) in parts(i)" :key="j"
+                  ><mark v-if="piece.kind" :class="piece.kind">{{
+                    piece.text
+                  }}</mark
+                  ><span v-else>{{ piece.text }}</span></template
+                >
+              </div>
+              <div v-else aria-hidden="true">
                 <template v-for="(part, j) in tokens(r.text)" :key="j"
                   ><span :class="part.color">{{ part.part }}</span></template
                 >

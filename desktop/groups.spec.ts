@@ -132,8 +132,9 @@ describe("共享命令库", () => {
 
 import App from "./src/App.vue";
 import Preview from "./src/Preview.vue";
+const closeListener = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ onCloseRequested: vi.fn() }),
+  getCurrentWindow: () => ({ onCloseRequested: closeListener }),
 }));
 vi.mock("./src/TerminalPane.vue", () => ({
   default: { template: "<div class='terminal-stub'/>" },
@@ -1454,6 +1455,262 @@ test("F7 逐行检查、修改清除提示、复制和移动保持文本", async
       "true",
       "echo test",
     ]);
+  } finally {
+    w.unmount();
+  }
+});
+
+import { sessionKey, readSession } from "./src/layout";
+test("标签拖动和键盘移动保持会话与焦点，关闭后恢复顺序、比例和当前区", async () => {
+  localStorage.removeItem(sessionKey);
+  apply({ ...defaults, restoreSpaces: true });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  let w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    await w.get("[title=向右分屏]").trigger("click");
+    await w.get(".divider").trigger("keydown", { key: "ArrowLeft" });
+    await w.get("[title=新工作区]").trigger("click");
+    await w.get("[title=新工作区]").trigger("click");
+    const nodes = w.findAll(".terminal-stub").map((n) => n.element);
+    const tabs = () => w.findAll(".space-tab");
+    const drag = (type: string, x: number) =>
+      new MouseEvent(type, { clientX: x, cancelable: true, bubbles: true });
+    vi.spyOn(tabs()[2].element, "getBoundingClientRect").mockReturnValue({
+      left: 200,
+      width: 100,
+    } as DOMRect);
+    tabs()[0].element.dispatchEvent(drag("dragstart", 0));
+    tabs()[2].element.dispatchEvent(drag("dragover", 275));
+    await flushPromises();
+    expect(tabs()[2].classes()).toContain("after");
+    tabs()[2].element.dispatchEvent(drag("drop", 275));
+    await flushPromises();
+    expect(tabs().map((b) => b.text())).toEqual([
+      "工作区 2",
+      "工作区 3",
+      "工作区 1",
+    ]);
+    expect(w.get(".space-tab.active").text()).toBe("工作区 3");
+    await tabs()[2].trigger("keydown", { altKey: true, key: "ArrowLeft" });
+    expect(tabs().map((b) => b.text())).toEqual([
+      "工作区 2",
+      "工作区 1",
+      "工作区 3",
+    ]);
+    w.findAll(".terminal-stub").forEach((n, i) =>
+      expect(n.element).toBe(nodes[i]),
+    );
+    await tabs()[1].trigger("click");
+    const event = { preventDefault: vi.fn() };
+    const close = closeListener.mock.calls.at(-1)![0];
+    confirm.mockReturnValueOnce(false);
+    close(event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(localStorage.getItem(sessionKey)).toBeNull();
+    close(event);
+    const raw = localStorage.getItem(sessionKey)!;
+    expect(raw).not.toMatch(/commands|bindings|job|status|output/);
+    expect(readSession(raw).active).toBe(1);
+    w.unmount();
+    w = mount(App, { attachTo: document.body });
+    await flushPromises();
+    expect(w.get(".space-tab.active").text()).toBe("工作区 1");
+    expect(tabs().map((b) => b.text())).toEqual([
+      "工作区 2",
+      "工作区 1",
+      "工作区 3",
+    ]);
+    expect(w.get(".divider").attributes("aria-valuenow")).toBe("45");
+    expect(w.findAll(".terminal-stub")).toHaveLength(4);
+    expect(w.findAll(".terminal-stub").every((b) => !b.attributes("job"))).toBe(
+      true,
+    );
+    apply(defaults);
+    await flushPromises();
+    expect(localStorage.getItem(sessionKey)).toBeNull();
+  } finally {
+    confirm.mockRestore();
+    w.unmount();
+    localStorage.removeItem(sessionKey);
+    apply(defaults);
+  }
+});
+test("无效工作区快照在创建终端前整批拒绝，关闭默认终端时保持空白", async () => {
+  const tab = JSON.stringify({
+    root: 1,
+    focus: 1,
+    profiles: { 1: profile(defaults) },
+  });
+  expect(() =>
+    readSession(JSON.stringify({ active: 1, tabs: [tab] })),
+  ).toThrow();
+  expect(() =>
+    readSession(JSON.stringify({ active: 0, tabs: Array(13).fill(tab) })),
+  ).toThrow();
+  apply({ ...defaults, restoreSpaces: true, auto: false });
+  localStorage.setItem(
+    sessionKey,
+    JSON.stringify({ active: 0, tabs: [tab, "{}"] }),
+  );
+  const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    expect(alert).toHaveBeenCalled();
+    expect(w.findAll(".terminal-stub")).toHaveLength(0);
+  } finally {
+    w.unmount();
+    alert.mockRestore();
+    localStorage.removeItem(sessionKey);
+    apply(defaults);
+  }
+});
+function draftEditor() {
+  return mount(Editor, {
+    attachTo: document.body,
+    props: {
+      group: {
+        ...examples[0],
+        commands: ["echo $x $X", "echo $x", "pwd"],
+        disabled: [1],
+        notes: ["$x", "", ""],
+      },
+      busy: false,
+      error: "",
+      closing: false,
+    },
+  });
+}
+test("查找选中内容、前后定位、大小写和仅启用项，批量替换按字面量一步撤销", async () => {
+  const w = draftEditor();
+  try {
+    const values = () => w.findAll("textarea").map((b) => b.element.value);
+    const field = w.get("textarea");
+    field.element.focus();
+    field.element.setSelectionRange(5, 7);
+    await field.trigger("keydown", { key: "h", ctrlKey: true });
+    const search = w.get("[aria-label=查找命令]");
+    expect(search.element.value).toBe("$x");
+    expect(w.findAll("mark")).toHaveLength(3);
+    await search.trigger("keydown", { key: "Enter", shiftKey: true });
+    expect(w.findAll(".line")[1].find("mark.selected").exists()).toBe(true);
+    await w.get("[title=区分大小写]").trigger("click");
+    expect(w.findAll("mark")).toHaveLength(2);
+    await w.get(".edit-find [type=checkbox]").setValue(true);
+    expect(w.findAll("mark")).toHaveLength(1);
+    await w.get(".edit-find [type=checkbox]").setValue(false);
+    await w.get("[aria-label=替换内容]").setValue("$&");
+    await w
+      .findAll(".edit-find button")
+      .find((b) => b.text() === "全部替换")!
+      .trigger("click");
+    expect(values()).toEqual(["echo $& $X", "echo $&", "pwd"]);
+    expect(w.get(".note").element.value).toBe("$x");
+    await field.trigger("keydown", { key: "z", ctrlKey: true });
+    expect(values()).toEqual(["echo $x $X", "echo $x", "pwd"]);
+    await field.trigger("keydown", { key: "z", ctrlKey: true, shiftKey: true });
+    expect(values()[0]).toBe("echo $& $X");
+    await w.get('[title^="撤销"]').trigger("click");
+    await search.trigger("keydown", { key: "Escape" });
+    expect(w.find(".edit-find").exists()).toBe(false);
+    expect(field.element.selectionStart).toBe(5);
+  } finally {
+    w.unmount();
+  }
+});
+test("单次替换跳过新文本、支持清空和重做分支隔离", async () => {
+  const w = draftEditor();
+  try {
+    const field = w.get("textarea");
+    await field.trigger("keydown", { key: "h", ctrlKey: true });
+    await w.get("[aria-label=查找命令]").setValue("$x");
+    const replacement = w.get("[aria-label=替换内容]");
+    await replacement.setValue("$x$x");
+    await replacement.trigger("keydown", { key: "Enter" });
+    expect(field.element.value).toBe("echo $x$x $X");
+    expect(w.get("mark.selected").text()).toBe("$X");
+    await replacement.setValue("");
+    await replacement.trigger("keydown", { key: "Enter" });
+    expect(field.element.value).toBe("echo $x$x ");
+    await field.trigger("keydown", { key: "z", ctrlKey: true });
+    await field.setValue("echo changed");
+    expect(w.get('[title^="重做"]').attributes("disabled")).toBeDefined();
+    await w.get("[title=删除命令]").trigger("click");
+    expect(w.findAll("textarea")).toHaveLength(2);
+    await w.get('[title^="撤销"]').trigger("click");
+    expect(w.get("textarea").element.value).toBe("echo changed");
+    await w.get('[title^="重做"]').trigger("click");
+    expect(w.findAll("textarea")).toHaveLength(2);
+  } finally {
+    w.unmount();
+  }
+});
+test("草稿之间不共享撤销记录，参数与行顺序支持还原", async () => {
+  const a = draftEditor(),
+    b = draftEditor();
+  try {
+    await a.get("[title=下移命令]").trigger("click");
+    expect(a.get("textarea").element.value).toBe("echo $x");
+    await a.get("[aria-label=组名]").setValue("修改名称");
+    await a.get('[title^="撤销"]').trigger("click");
+    expect(a.get("[aria-label=组名]").element.value).toBe(examples[0].name);
+    await a.get('[title^="撤销"]').trigger("click");
+    expect(a.get("textarea").element.value).toBe("echo $x $X");
+    expect(b.get('[title^="撤销"]').attributes("disabled")).toBeDefined();
+  } finally {
+    a.unmount();
+    b.unmount();
+  }
+});
+
+test("连续输入合并为一次撤销，移动光标开启下一次编辑", async () => {
+  const w = draftEditor();
+  try {
+    const field = w.get("textarea");
+    for (const value of ["a", "ab", "abc"]) {
+      field.element.value = value;
+      field.element.dispatchEvent(
+        new InputEvent("input", { bubbles: true, inputType: "insertText" }),
+      );
+      await flushPromises();
+    }
+    await field.trigger("keydown", { key: "ArrowLeft" });
+    field.element.value = "abdc";
+    field.element.dispatchEvent(
+      new InputEvent("input", { bubbles: true, inputType: "insertText" }),
+    );
+    await flushPromises();
+    await field.trigger("keydown", { ctrlKey: true, key: "z" });
+    expect(field.element.value).toBe("abc");
+    await field.trigger("keydown", { ctrlKey: true, key: "z" });
+    expect(field.element.value).toBe("echo $x $X");
+    await field.trigger("keydown", { ctrlKey: true, key: "y" });
+    expect(field.element.value).toBe("abc");
+  } finally {
+    w.unmount();
+  }
+});
+test("编辑器参数类型和默认值一起撤销，保存后撤销会标记未保存", async () => {
+  const g = {
+    ...examples[0],
+    commands: ["echo $BE_PARAM_v"],
+    params: { v: "test" },
+  };
+  const w = mount(Editor, {
+    props: { group: g, source: g, busy: false, error: "", closing: false },
+  });
+  try {
+    await w.get(".param-row select").setValue("secret");
+    expect(w.find(".param-row input").exists()).toBe(false);
+    await w.get('[title^="撤销"]').trigger("click");
+    expect(w.get(".param-row input").element.value).toBe("test");
+    await w.get("textarea").setValue("pwd");
+    await w.setProps({ source: { ...g, commands: ["pwd"] } });
+    expect(w.get(".page-head").text()).toContain("已保存");
+    await w.get('[title^="撤销"]').trigger("click");
+    expect(w.get(".page-head").text()).toContain("未保存");
+    expect(w.get(".param-row input").element.value).toBe("test");
   } finally {
     w.unmount();
   }

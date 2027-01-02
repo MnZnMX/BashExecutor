@@ -245,6 +245,7 @@ watch(
       requestAnimationFrame(() => {
         if (
           !disposed &&
+          props.active &&
           !searching.value &&
           !document.querySelector(".menu-back,.shade")
         )

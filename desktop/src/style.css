@@ -1494,3 +1494,120 @@ aside > h2 {
   margin-left: 45px;
   max-width: calc(100% - 45px);
 }
+
+.tabs .space-tab {
+  position: relative;
+  flex: none;
+  color: #afbdc5;
+  user-select: none;
+}
+.tabs .space-tab.active {
+  color: var(--mint);
+  box-shadow: inset 0 -2px var(--mint);
+}
+.tabs .space-tab span {
+  max-width: 14em;
+}
+.space-tab.sorting {
+  opacity: 0.55;
+}
+.space-tab.before::before,
+.space-tab.after::after {
+  content: "";
+  position: absolute;
+  inset: 4px auto 4px 0;
+  width: 3px;
+  background: var(--mint);
+  border-radius: 3px;
+  pointer-events: none;
+}
+.space-tab.after::after {
+  left: auto;
+  right: 0;
+}
+.tabs .space-tab:focus-visible {
+  outline-offset: -3px;
+}
+
+.editor .row.strip,
+.edit-find .row {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.editor .row.strip button,
+.edit-find button {
+  padding: 6px;
+}
+.edit-find {
+  padding: 6px 10px;
+  background: #202930;
+  border-bottom: 1px solid var(--line);
+  max-height: 38%;
+  overflow: auto;
+}
+.edit-find .row input.spacer {
+  min-width: 110px;
+}
+.edit-find .option {
+  margin: 0 6px;
+  font-size: 13px;
+}
+.line.found {
+  box-shadow: inset 3px 0 var(--mint);
+  background: #243336;
+  opacity: 1;
+}
+.code-edit mark {
+  background: #594b32;
+  color: #ffe7a9;
+  border-radius: 2px;
+}
+.code-edit mark.selected {
+  background: #a3d5c0;
+  color: #15241f;
+}
+
+.tabs {
+  overscroll-behavior-x: contain;
+  scrollbar-color: #566770 transparent;
+}
+.tabs .space-tab > * {
+  pointer-events: none;
+}
+.tabs .space-tab:active {
+  cursor: grabbing;
+}
+.editor .line-list {
+  min-height: 74px;
+}
+.editor .stack {
+  overflow: auto;
+}
+.editor .edit-find {
+  flex-shrink: 0;
+}
+.editor .strip button:disabled,
+.edit-find button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.editor .strip button:disabled:hover,
+.edit-find button:disabled:hover {
+  background: transparent;
+}
+.editor .edit-find button[aria-pressed="true"] {
+  color: var(--mint);
+  box-shadow: inset 0 0 0 1px var(--mint);
+}
+@media (max-width: 1100px) {
+  .tabs .space-tab {
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .tabs .space-tab span {
+    max-width: 9em;
+  }
+  nav > button {
+    padding-inline: 6px;
+  }
+}
