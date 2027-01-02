@@ -45,7 +45,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   save: [group: Group, exit: boolean];
   change: [name: string, dirty: boolean];
-  trial: [group: Group];
+  trial: [group: Group, scope: string];
   discard: [];
   dismiss: [];
 }>();
@@ -181,6 +181,24 @@ function globalKey(e: KeyboardEvent) {
     )
   )
     return;
+  if (
+    !props.busy &&
+    !props.closing &&
+    !e.isComposing &&
+    !e.altKey &&
+    !e.shiftKey
+  ) {
+    if (e.key === "F7") {
+      e.preventDefault();
+      void syntax();
+      return;
+    }
+    if (e.ctrlKey && e.code === "KeyS") {
+      e.preventDefault();
+      if (!e.repeat) submit();
+      return;
+    }
+  }
   keys(e);
 }
 window.addEventListener("keydown", globalKey);
@@ -245,7 +263,9 @@ function editKey(e: KeyboardEvent, i: number) {
   }
   if (e.key === "Enter") {
     e.preventDefault();
-    add(i);
+    if (e.ctrlKey && !e.altKey) {
+      if (!e.repeat) submit(true, false, i, !e.shiftKey);
+    } else add(i);
   }
 }
 function tokens(text: string) {
@@ -276,27 +296,36 @@ watch([state, baseline], () => {
   problem.value = "";
   emit("change", name.value, !props.source || state.value !== baseline.value);
 });
-function submit(trial = false, exit = false) {
+function submit(trial = false, exit = false, from?: number, only = false) {
   emit("dismiss");
   try {
+    if (from !== undefined && !rows.value[from]?.on)
+      throw Error("请先启用当前命令");
+    const selected =
+      from === undefined
+        ? rows.value
+        : rows.value
+            .slice(from, only ? from + 1 : undefined)
+            .filter((r) => r.on);
     const g: Group = {
-      name: name.value.trim(),
+      name: name.value.trim() || (trial ? "未命名草稿" : ""),
       ...(mode.value === "new" && !props.group.mode
         ? {}
         : { mode: mode.value }),
       cwd: mode.value === "inherit" ? "~" : cwd.value.trim(),
       timeout: timeout.value,
-      commands: rows.value.map((r) => r.text),
+      commands: selected.map((r) => r.text),
     };
-    const off = rows.value.flatMap((r, i) => (r.on ? [] : [i]));
+    const off = selected.flatMap((r, i) => (r.on ? [] : [i]));
     if (off.length) g.disabled = off;
-    if (rows.value.some((r) => r.note.trim()))
-      g.notes = rows.value.map((r) => r.note.trim());
-    const pairs = fields.value
+    if (selected.some((r) => r.note.trim()))
+      g.notes = selected.map((r) => r.note.trim());
+    const relevant = parameters([g]);
+    const pairs = relevant
       .filter((p) => defaults.value[p.key]?.trim())
       .map((p) => [p.key, defaults.value[p.key]]);
     if (pairs.length) g.params = Object.fromEntries(pairs);
-    const custom = fields.value.filter((p) => config(p.key).kind !== "text");
+    const custom = relevant.filter((p) => config(p.key).kind !== "text");
     const simple = custom.filter(
       (p) =>
         config(p.key).kind === "int" &&
@@ -311,7 +340,15 @@ function submit(trial = false, exit = false) {
     boundary();
     if (trial) {
       if (!enabled(g).length) throw Error("请至少启用一条命令");
-      emit("trial", g);
+      emit(
+        "trial",
+        g,
+        from === undefined
+          ? ""
+          : only
+            ? "仅第 " + (from + 1) + " 条"
+            : "从第 " + (from + 1) + " 条开始",
+      );
     } else emit("save", g, exit);
   } catch (e) {
     problem.value = String(e);
@@ -368,6 +405,11 @@ function rowMenu(e: MouseEvent, i: number) {
       },
     ],
   ];
+  if (r.on)
+    actions.unshift(
+      ["仅预览此命令", () => submit(true, false, i, true)],
+      ["从此处开始预览", () => submit(true, false, i)],
+    );
   if (i) actions.push(["上移命令", () => move(rows.value, i, -1)]);
   if (i < rows.value.length - 1)
     actions.push(["下移命令", () => move(rows.value, i, 1)]);
@@ -651,7 +693,13 @@ function rowMenu(e: MouseEvent, i: number) {
                 placeholder="# 添加注释"
                 aria-label="注释"
               />
-              <button title="上移命令" @click="move(rows, i, -1)">
+              <button
+                title="仅预览此命令 (Ctrl+Enter)"
+                :disabled="!r.on"
+                @click="submit(true, false, i, true)"
+              >
+                <Play /></button
+              ><button title="上移命令" @click="move(rows, i, -1)">
                 <ArrowUp /></button
               ><button title="下移命令" @click="move(rows, i, 1)">
                 <ArrowDown /></button

@@ -1611,3 +1611,33 @@ aside > h2 {
     padding-inline: 6px;
   }
 }
+
+.recovery-note {
+  border: 1px solid #84624b;
+  background: #342c26;
+  padding: 10px;
+  border-radius: 6px;
+  color: #edd4b2;
+  font-size: 13px;
+}
+.recovery-note p {
+  line-height: 1.6;
+  margin: 5px 0;
+}
+.recovery-note button {
+  padding: 5px !important;
+}
+
+.follow-output {
+  position: absolute;
+  bottom: 18px;
+  right: 28px;
+  z-index: 3;
+  background: #283c39;
+  color: #c9ebde;
+  border: 1px solid #587e73;
+  box-shadow: 0 4px 12px #0005;
+  border-radius: 16px;
+  font-size: 12px;
+  padding: 5px 10px;
+}

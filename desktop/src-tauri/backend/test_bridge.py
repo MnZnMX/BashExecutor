@@ -61,6 +61,46 @@ class Bridge(unittest.TestCase):
         self.send(kind="input", data="seq 1 70000\r")
         self.assertIn("70000\r", self.prompt()[0])
 
+    def test_parallel_sessions_and_batched_acks(self):
+        import concurrent.futures
+        import threading
+        gate = threading.Barrier(3, timeout=5)
+
+        def worker(i):
+            session = Bridge()
+            try:
+                session.start()
+                session.send(kind="input", data=f"export STREAM_ID={i}\r")
+                session.prompt()
+                gate.wait()
+                session.send(kind="input", data="seq 1 90000; echo stream-$STREAM_ID\r")
+                blocks = 0
+                parts = []
+                while True:
+                    item = json.loads(session.child.stdout.readline())
+                    if item["kind"] == "output":
+                        parts.append(item["value"])
+                        blocks += 1
+                        if blocks % 8 == 0:
+                            session.send(kind="ack", count=8)
+                    if item["kind"] == "prompt":
+                        break
+                if blocks % 8:
+                    session.send(kind="ack", count=blocks % 8)
+                output = "".join(parts)
+                self.assertGreater(blocks, 32)
+                self.assertIn(f"90000\r\nstream-{i}\r\n", output)
+                session.submit(["sleep 0.15", "echo current-$STREAM_ID"])
+                session.until("state", "running")
+                session.submit(["echo queued-$STREAM_ID"], queue=True)
+                self.assertIn(f"current-{i}", session.until("result")[0])
+                self.assertIn(f"queued-{i}", session.until("result")[0])
+            finally:
+                session.doCleanups()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(worker, range(3)))
+
     def test_interrupt(self):
         self.start()
         self.send(kind="input", data="python3 -c 'import time;print(123*456,flush=True);time.sleep(15)'\r")

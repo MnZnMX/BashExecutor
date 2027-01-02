@@ -7,6 +7,8 @@ __pycache__/
 .env
 /.tools/
 /BashExecutor-*.zip
+/BashExecutor-*-setup.exe
+/BashExecutor-*-SHA256.txt
 /desktop/node_modules/
 /desktop/dist/
 /desktop/src-tauri/target/

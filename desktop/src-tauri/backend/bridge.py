@@ -132,7 +132,9 @@ def run():
                     if kind == "resize":
                         resize(master, event["cols"], event["rows"])
                     elif kind == "ack":
-                        outstanding = max(0, outstanding - 1)
+                        count = event.get("count", 1)
+                        if type(count) is int and 1 <= count <= 32:
+                            outstanding = max(0, outstanding - count)
                     else:
                         scheduler.event(event)
             if writable and scheduler.keys:

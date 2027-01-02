@@ -34,7 +34,14 @@ fn read(path: &Path) -> Result<String, String> {
 
 #[tauri::command]
 pub fn read_groups() -> Result<String, String> {
-    read(&database()?)
+    read_library(&database()?)
+}
+fn read_library(db: &Path) -> Result<String, String> {
+    let data = read(db)?;
+    if data.is_empty() && db.is_file() {
+        return Err("命令库为空文件。请刷新或从备份恢复。".into());
+    }
+    Ok(data)
 }
 
 fn replace(path: &Path, previous: &str, groups: Value) -> Result<String, String> {
@@ -272,6 +279,17 @@ mod tests {
         fs::remove_file(backup_path(&db, "legacy").unwrap()).unwrap();
         fs::remove_dir(dir.join("backups")).unwrap();
         fs::remove_dir(dir).unwrap()
+    }
+    #[test]
+    fn missing_and_truncated_libraries_are_distinct() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("truncation-test-{}.json", std::process::id()));
+        assert_eq!(read_library(&file).unwrap(), "");
+        fs::write(&file, "").unwrap();
+        assert!(read_library(&file).is_err());
+        assert_eq!(fs::metadata(&file).unwrap().len(), 0);
+        fs::remove_file(file).unwrap();
     }
     #[test]
     fn save_backup_and_reject_stale() {

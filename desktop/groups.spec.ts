@@ -1715,3 +1715,127 @@ test("编辑器参数类型和默认值一起撤销，保存后撤销会标记�
     w.unmount();
   }
 });
+
+test("F1 和问号按页面显示已应用绑定并定位快捷键设置", async () => {
+  apply({ ...defaults, searchTerminal: "Ctrl+Alt+J" });
+  const w = mount(App, { attachTo: document.body });
+  try {
+    await flushPromises();
+    const help = () => document.querySelector(".key-help")!;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F1" }));
+    await flushPromises();
+    expect(help().textContent).toContain("Ctrl+Alt+J");
+    expect(help().textContent).not.toContain("Ctrl+Shift+F");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F1" }));
+    await flushPromises();
+    expect(help()).toBeNull();
+    await w.get("[title=新增]").trigger("click");
+    await w.get(".help-icon").trigger("click");
+    expect(help().textContent).toContain("Ctrl+Shift+Enter");
+    expect(help().textContent).not.toContain("Ctrl+Alt+J");
+    (help().querySelector(".outline") as HTMLButtonElement).click();
+    await flushPromises();
+    expect(w.find(".options .shortcut").exists()).toBe(true);
+    await w.get(".help-icon").trigger("click");
+    expect(help().textContent).toContain("搜索设置");
+  } finally {
+    w.unmount();
+    apply(defaults);
+  }
+});
+test("局部草稿试运行只带入相关参数，排除未完成行和禁用行", async () => {
+  const group = {
+    ...examples[0],
+    commands: ["", "echo $BE_PARAM_A", "echo off", "echo $BE_PARAM_B"],
+    params: { A: "aa", B: "bb" },
+    disabled: [2],
+    notes: ["", "one", "", "two"],
+  };
+  const w = mount(Editor, {
+    props: { group, busy: false, error: "", closing: false },
+  });
+  try {
+    const fields = w.findAll("textarea");
+    await fields[1].trigger("keydown", { ctrlKey: true, key: "Enter" });
+    expect(w.emitted("trial")![0][0]).toMatchObject({
+      commands: ["echo $BE_PARAM_A"],
+      params: { A: "aa" },
+      notes: ["one"],
+    });
+    expect((w.emitted("trial")![0][0] as any).params).not.toHaveProperty("B");
+    await fields[1].trigger("keydown", {
+      ctrlKey: true,
+      shiftKey: true,
+      key: "Enter",
+    });
+    expect(w.emitted("trial")![1][0]).toMatchObject({
+      commands: ["echo $BE_PARAM_A", "echo $BE_PARAM_B"],
+      notes: ["one", "two"],
+    });
+    await fields[2].trigger("keydown", { ctrlKey: true, key: "Enter" });
+    expect(w.emitted("trial")).toHaveLength(2);
+    expect(w.emitted("save")).toBeUndefined();
+    expect(w.findAll("textarea")).toHaveLength(4);
+  } finally {
+    w.unmount();
+  }
+});
+test("意外退出后可选择临时布局或上次正常退出布局，关闭设置会清除两者", async () => {
+  const key = sessionKey + ".pending";
+  apply({ ...defaults, restoreSpaces: true });
+  const clean = JSON.stringify({
+    tabs: [
+      JSON.stringify({
+        name: "上次",
+        root: 1,
+        focus: 1,
+        profiles: { 1: profile(defaults) },
+      }),
+    ],
+    active: 0,
+  });
+  localStorage.setItem(sessionKey, clean);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  let w = mount(App, { attachTo: document.body });
+  try {
+    await w.get("[title=新工作区]").trigger("click");
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    expect(
+      readSession(JSON.parse(localStorage.getItem(key)!).raw).tabs,
+    ).toHaveLength(2);
+    w.unmount();
+    w = mount(App, { attachTo: document.body });
+    await flushPromises();
+    expect(w.findAll(".terminal-stub")).toHaveLength(2);
+    expect(w.findAll(".terminal-stub").every((n) => !n.attributes("job"))).toBe(
+      true,
+    );
+    w.unmount();
+    confirm.mockReturnValue(false);
+    w = mount(App, { attachTo: document.body });
+    await flushPromises();
+    expect(w.findAll(".terminal-stub")).toHaveLength(1);
+    apply(defaults);
+    await flushPromises();
+    expect(localStorage.getItem(key)).toBeNull();
+  } finally {
+    w.unmount();
+    apply(defaults);
+    confirm.mockRestore();
+    localStorage.removeItem(key);
+    localStorage.removeItem(sessionKey);
+  }
+});
+test("命令库读取失败暂停编辑，重试读取正常数据后恢复", async () => {
+  vi.mocked(invoke).mockRejectedValueOnce(Error("读取失败"));
+  const w = await screen();
+  try {
+    expect(w.get("[title=新增]").attributes("disabled")).toBeDefined();
+    await w.get(".recovery-note button").trigger("click");
+    await flushPromises();
+    expect(w.find(".recovery-note").exists()).toBe(false);
+    expect(w.get("[title=新增]").attributes("disabled")).toBeUndefined();
+  } finally {
+    w.unmount();
+  }
+});

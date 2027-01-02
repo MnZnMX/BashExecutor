@@ -38,6 +38,7 @@ const props = defineProps<{
   targets: Target[];
   active?: number;
   trial: boolean;
+  scope?: string;
   parent?: string;
   recording?: boolean;
   bindings?: Job["bindings"];
@@ -397,7 +398,10 @@ function instanceMenu(e: MouseEvent, i: number) {
         展开参数
       </button>
     </div>
-    <small v-if="parent && !bindings" class="warn"
+    <small class="warn" v-if="scope"
+      >{{ scope }} ·
+      仅包含启用项。跳过的初始化命令不会补跑，请核对目录和环境。</small
+    ><small v-if="parent && !bindings" class="warn"
       >按当前命令库重跑 · 使用最新启用项和默认值，请检查参数和目标终端。</small
     >
     <small v-if="bindings" class="warn"

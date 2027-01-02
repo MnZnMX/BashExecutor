@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { vAutoSelect } from "./autofocus";
+import ShortcutHelp from "./ShortcutHelp.vue";
+const help = ref<InstanceType<typeof ShortcutHelp>>();
 import ContextMenu from "./ContextMenu.vue";
 import { actions, chord } from "./shortcuts";
 import { computed, ref, onBeforeUnmount, watch, nextTick } from "vue";
@@ -60,6 +62,44 @@ const space = computed(() => spaces.value.find((x) => x.id === current.value));
 const focused = computed(() =>
   panes.value.find((p) => p.id === space.value?.focus),
 );
+// Keep the last clean layout separate from a newer uncommitted checkpoint.
+const recoveryKey = sessionKey + ".pending";
+const windowId = crypto.randomUUID();
+const checkpointError = ref("");
+function discardCheckpoint() {
+  const raw = localStorage.getItem(recoveryKey);
+  if (raw && JSON.parse(raw).owner === windowId)
+    localStorage.removeItem(recoveryKey);
+}
+function serializeSpaces() {
+  return JSON.stringify({
+    active: spaces.value.findIndex((w) => w.id === current.value),
+    tabs: spaces.value.map(snapshot),
+  });
+}
+let checkpointTimer: number | undefined;
+watch(
+  () => (prefs.restoreSpaces && spaces.value.length ? serializeSpaces() : ""),
+  (raw) => {
+    window.clearTimeout(checkpointTimer);
+    checkpointError.value = "";
+    if (!prefs.restoreSpaces) return;
+    checkpointTimer = window.setTimeout(() => {
+      try {
+        if (raw) {
+          readSession(raw);
+          localStorage.setItem(
+            recoveryKey,
+            JSON.stringify({ owner: windowId, raw }),
+          );
+        } else discardCheckpoint();
+      } catch {
+        checkpointError.value = "工作区临时快照写入失败，请检查存储空间";
+      }
+    }, 650);
+  },
+);
+onBeforeUnmount(() => window.clearTimeout(checkpointTimer));
 // Closing the main window tears down every attached PTY.
 void getCurrentWindow().onCloseRequested((event) => {
   const count = panes.value.filter((p) => !p.done).length;
@@ -75,13 +115,12 @@ void getCurrentWindow().onCloseRequested((event) => {
   if (prefs.restoreSpaces) {
     try {
       if (spaces.value.length) {
-        const data = JSON.stringify({
-          active: spaces.value.findIndex((w) => w.id === current.value),
-          tabs: spaces.value.map(snapshot),
-        });
+        const data = serializeSpaces();
         readSession(data);
         localStorage.setItem(sessionKey, data);
       } else localStorage.removeItem(sessionKey);
+      window.clearTimeout(checkpointTimer);
+      discardCheckpoint();
     } catch (e) {
       if (!confirm("工作区保存失败，仍要退出吗？" + String(e)))
         event.preventDefault();
@@ -94,6 +133,7 @@ watch(
     if (!on)
       try {
         localStorage.removeItem(sessionKey);
+        localStorage.removeItem(recoveryKey);
       } catch {
         alert("无法清除自动快照");
       }
@@ -454,12 +494,40 @@ function hoverPane(e: DragEvent, p: Pane, drop = false) {
 }
 function keydown(e: KeyboardEvent) {
   if (
+    e.key === "F1" &&
+    !e.isComposing &&
+    (help.value?.visible || !document.querySelector(".shade,.menu-back"))
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) help.value?.toggle();
+    return;
+  }
+  if (
     e.defaultPrevented ||
     document.querySelector(".shade,.menu-back") ||
     (e.target as HTMLElement)?.closest?.(".risk") ||
     (e.target as HTMLElement)?.closest?.(".shortcut")
   )
     return;
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === "KeyF") {
+    const selector = (
+      {
+        [-1]: "#past .search input",
+        [-2]: "#prefs .search input",
+        [-3]: ".transfer input[placeholder='搜索名称、命令或文件夹']",
+      } as Record<number, string>
+    )[library.value?.activePage ?? 0];
+    if (selector) {
+      const field = document.querySelector<HTMLInputElement>(selector);
+      if (field) {
+        e.preventDefault();
+        field.focus();
+        field.select();
+        return;
+      }
+    }
+  }
   const combo = chord(e);
   if (!combo) return;
   const action = actions.find((k) => prefs[k] === combo);
@@ -490,7 +558,24 @@ onBeforeUnmount(() => window.removeEventListener("keydown", keydown, true));
 function startup() {
   if (prefs.restoreSpaces)
     try {
-      const raw = localStorage.getItem(sessionKey);
+      let raw = localStorage.getItem(sessionKey);
+      const pending = localStorage.getItem(recoveryKey);
+      if (pending)
+        try {
+          const candidate = JSON.parse(pending).raw;
+          const recovered = readSession(candidate);
+          if (
+            candidate !== raw &&
+            confirm(
+              "发现未正常退出或其他窗口的临时布局，共 " +
+                recovered.tabs.length +
+                " 个工作区。使用此布局创建新会话？取消将沿用上次正常退出的布局。不会重跑任务。",
+            )
+          )
+            raw = candidate;
+        } catch {
+          alert("临时布局损坏，将尝试上次正常退出的布局。");
+        }
       if (raw) {
         const { tabs, active } = readSession(raw);
         tabs.forEach(rebuild);
@@ -613,7 +698,7 @@ reveal(current.value);
     </form>
   </div>
   <aside>
-    <h2><SquareTerminal /> BashExecutor <small>2.0 α14</small></h2>
+    <h2><SquareTerminal /> BashExecutor <small>2.0 α15</small></h2>
     <div id="prefs" v-show="library?.activePage === -2"></div>
     <div id="past" v-show="library?.activePage === -1"></div>
     <div
@@ -717,6 +802,11 @@ reveal(current.value);
       <button v-if="!editing" title="向下分屏" @click="add('y')">
         <Rows2 />
       </button>
+      <ShortcutHelp
+        ref="help"
+        :page="library?.pageName ?? '终端工作区'"
+        @settings="library?.keys()"
+      />
     </nav>
     <div id="pages" v-show="editing"></div>
     <div
@@ -803,6 +893,8 @@ reveal(current.value);
     <span v-if="focused">当前终端 · {{ focused.id }}</span
     ><span>{{ focused?.path }}</span>
     <div class="spacer"></div>
-    UTF-8　Bash
+    <small v-if="checkpointError" class="bad">{{
+      checkpointError
+    }}</small>UTF-8　Bash
   </footer>
 </template>

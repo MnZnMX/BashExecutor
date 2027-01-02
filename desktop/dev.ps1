@@ -1,4 +1,4 @@
-param([ValidateSet('dev','build','test')][string]$Mode = 'dev')
+param([ValidateSet('dev','build','test','package')][string]$Mode = 'dev')
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -20,7 +20,11 @@ try {
             pnpm install --frozen-lockfile --ignore-scripts --store-dir "$tools/pnpm"
             if ($LASTEXITCODE) { throw 'pnpm install failed' }
         }
-        if ($Mode -eq 'build') {
+        if ($Mode -eq 'package') {
+            pnpm exec tauri build --bundles nsis
+            if ($LASTEXITCODE) { throw 'Windows bundle failed' }
+            python -B package_preview.py
+        } elseif ($Mode -eq 'build') {
             pnpm exec tauri build --debug --no-bundle
         } else {
             pnpm exec tauri dev

@@ -259,6 +259,7 @@ type Page = {
   preview: boolean;
   dirty: boolean;
   trial: boolean;
+  scope?: string;
   scheme?: string;
   separations?: string[][];
   target?: number;
@@ -333,7 +334,25 @@ function quick(action: string) {
     showPreview(chosen.value);
   }
 }
+const pageName = computed(() =>
+  activePage.value === -3
+    ? "导入与导出"
+    : activePage.value === -2
+      ? "软件设置"
+      : activePage.value === -1
+        ? "执行历史与日志"
+        : !activePage.value
+          ? "终端工作区"
+          : pages.value.find((p) => p.id === activePage.value)?.preview
+            ? "批量执行预览"
+            : "命令组编辑器",
+);
 defineExpose({
+  pageName,
+  keys: () => {
+    options();
+    nextTick(() => optionsView.value?.keys());
+  },
   quick,
   dropGroups,
   options,
@@ -377,6 +396,7 @@ async function reload() {
   try {
     error.value = "";
     busy.value = true;
+    revision = "";
     const raw = await invoke<string>("read_groups");
     revision = raw;
     generation.value++;
@@ -391,6 +411,10 @@ async function reload() {
     notice.value = raw ? "" : "未找到个人配置，显示示例。首次保存将创建文件。";
   } catch (e) {
     groups.value = [];
+    selected.value = [];
+    schemes.value = [];
+    extra.value = [];
+    notice.value = "";
     loaded.value = false;
     fail(e);
   } finally {
@@ -531,6 +555,7 @@ function showPreview(
   trial = false,
   target?: number,
   scheme?: Scheme,
+  scope?: string,
 ) {
   if (items.some((g) => !enabled(g).length)) {
     error.value = "所选组包含全部禁用的命令，请先启用";
@@ -540,6 +565,7 @@ function showPreview(
   open(items, true, undefined, trial);
   Object.assign(pages.value.at(-1)!, {
     target,
+    scope,
     scheme: scheme?.name,
     separations: scheme?.steps.map((x) => x.split),
   });
@@ -975,6 +1001,11 @@ function affected(name: string) {
         </div> </template></template
     ><small v-if="!filtered.length">没有匹配的命令组</small>
   </div>
+  <div class="recovery-note" v-if="!loaded && !busy && error">
+    <b>命令库读取失败</b>
+    <p>已暂停写入。修正文件后点刷新，或从备份中选择有效版本。</p>
+    <button class="outline" @click="reload">重试读取</button>
+  </div>
   <small v-if="!modal" :class="{ bad: error }">{{ error || notice }}</small>
   <div class="row tools">
     <button :disabled="!loaded" @click="transfer('导入')">
@@ -1098,6 +1129,7 @@ function affected(name: string) {
         :separations="p.separations"
         @store="(steps) => storePlan(p, steps)"
         :trial="p.trial"
+        :scope="p.scope"
         :bindings="p.bindings"
         :parent="p.parent"
         :recording="p.record"
@@ -1123,7 +1155,9 @@ function affected(name: string) {
           }
         "
         @save="(g, exit) => commit(p, g, exit)"
-        @trial="showPreview([$event], true)"
+        @trial="
+          (g, scope) => showPreview([g], true, undefined, undefined, scope)
+        "
       />
     </template>
   </Teleport>

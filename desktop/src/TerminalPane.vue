@@ -49,6 +49,12 @@ const emit = defineEmits<{
   update: [path: string, distro: string, done: boolean];
 }>();
 const host = ref<HTMLDivElement>();
+const aboveBottom = ref(false);
+function follow() {
+  term.scrollToBottom();
+  aboveBottom.value = false;
+  term.focus();
+}
 const term = new Terminal({
   allowProposedApi: true, // Required for SearchAddon match decorations in xterm 5.5.
   cursorBlink: true,
@@ -174,12 +180,40 @@ function change(next: Status) {
 }
 let initial = props.job;
 
+let frame = 0;
 const observe = new ResizeObserver(() => {
-  if (host.value?.clientWidth) fit.fit();
+  if (!frame && host.value?.clientWidth)
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (!disposed && host.value?.clientWidth) fit.fit();
+    });
 });
+// Acknowledge only chunks xterm has consumed. Keep the bridge's 32-chunk limit.
+let pending = 0,
+  ackTimer: number | undefined;
+function flushAck() {
+  window.clearTimeout(ackTimer);
+  ackTimer = undefined;
+  if (pending && !disposed) void send({ kind: "ack", count: pending });
+  pending = 0;
+}
+function consumed() {
+  if (disposed) return;
+  if (++pending >= 8) flushAck();
+  else if (!ackTimer) ackTimer = window.setTimeout(flushAck, 12);
+}
 const channel = new Channel<{ kind: string; value: any }>();
-function send(event: object) {
-  return invoke("terminal_event", { id: props.id, event }).catch(() => {});
+function send(event: { kind: string; [key: string]: unknown }) {
+  return invoke("terminal_event", { id: props.id, event }).catch((err) => {
+    if (
+      !disposed &&
+      status.value.phase !== "closed" &&
+      event.kind !== "close"
+    ) {
+      failed.value = true;
+      message.value = "通信失败，操作未确认，请检查终端：" + String(err);
+    }
+  });
 }
 function end(message: string) {
   live = false;
@@ -226,7 +260,7 @@ channel.onmessage = ({ kind, value }) => {
     message.value = value.message;
     failed.value = value.error;
   }
-  if (kind === "output") term.write(value, () => send({ kind: "ack" }));
+  if (kind === "output") term.write(value, consumed);
   if (kind === "exit") end(value);
   if (kind === "identity") emit("identity", value);
   if (kind === "distro") {
@@ -268,6 +302,9 @@ onMounted(async () => {
   term.open(host.value!);
   fit.fit();
   observe.observe(host.value!);
+  term.onScroll((y) => {
+    aboveBottom.value = y < term.buffer.active.baseY;
+  });
   term.onData((data) => {
     if (!live) return;
 
@@ -298,6 +335,8 @@ onBeforeUnmount(() => {
   disposed = true;
   window.removeEventListener("terminal-search", shortcut);
   observe.disconnect();
+  window.clearTimeout(ackTimer);
+  if (frame) cancelAnimationFrame(frame);
   if (live) void send({ kind: "close" });
   term.dispose();
 });
@@ -311,25 +350,52 @@ async function copyText(text: string) {
 }
 async function pasteText() {
   try {
-    const text = await navigator.clipboard.readText();
-    if (
-      /[\r\n]/.test(text) &&
-      !confirm("剪贴板含换行，粘贴可能立即执行命令。继续？")
-    )
-      return;
-    if (
-      !live ||
-      disposed ||
-      !props.active ||
-      question.value ||
-      !host.value?.clientWidth
-    )
-      return;
-    term.focus();
-    term.paste(text);
+    insertClipboard(await navigator.clipboard.readText());
   } catch {
-    alert("无法读取剪贴板，请使用 Ctrl+Shift+V 或系统粘贴功能");
+    alert("无法读取剪贴板，请检查系统权限。");
   }
+}
+function insertClipboard(text: string) {
+  if (
+    !text ||
+    !live ||
+    disposed ||
+    !props.active ||
+    question.value ||
+    !host.value?.clientWidth
+  )
+    return;
+  if (
+    /[\r\n\x00-\x08\x0b-\x1f\x7f]/.test(text) &&
+    !confirm("剪贴板含换行或控制字符，粘贴可能立即执行命令。继续？")
+  )
+    return;
+  term.focus();
+  term.paste(text);
+}
+function pasteEvent(e: ClipboardEvent) {
+  e.preventDefault();
+  e.stopPropagation();
+  insertClipboard(e.clipboardData?.getData("text/plain") ?? "");
+}
+function terminalKey(e: KeyboardEvent) {
+  if (e.isComposing || e.altKey || e.metaKey || !e.shiftKey) return;
+  if (e.ctrlKey && e.code === "End") {
+    e.preventDefault();
+    e.stopPropagation();
+    follow();
+    return;
+  }
+  const copy = e.ctrlKey && e.code === "KeyC";
+  const paste = e.ctrlKey ? e.code === "KeyV" : e.code === "Insert";
+  if (!copy && !paste) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.repeat) return;
+  if (copy) {
+    const selected = term.getSelection();
+    if (selected) void copyText(selected);
+  } else void pasteText();
 }
 function paneMenu(e: MouseEvent, body: boolean) {
   const actions: [string, () => void][] = [];
@@ -357,7 +423,7 @@ function paneMenu(e: MouseEvent, body: boolean) {
     if (live && !question.value) actions.push(["粘贴", pasteText]);
     actions.push(
       ["全选终端文本", () => term.selectAll()],
-      ["滚动到底部", () => term.scrollToBottom()],
+      ["滚动到底部", follow],
     );
   }
   const cwd = path;
@@ -484,9 +550,19 @@ function paneMenu(e: MouseEvent, body: boolean) {
         确认执行
       </button>
     </form>
+    <button
+      class="follow-output"
+      title="滚动到底部 (Ctrl+Shift+End)"
+      v-if="aboveBottom && !question && !searching"
+      @click="follow"
+    >
+      <ChevronDown />回到底部
+    </button>
     <div
       class="host"
       ref="host"
+      @keydown.capture="terminalKey"
+      @paste.capture="pasteEvent"
       @contextmenu.capture="paneMenu($event, true)"
     ></div>
   </section>

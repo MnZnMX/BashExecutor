@@ -4,6 +4,8 @@ import { test, expect, vi } from "vitest";
 import TerminalPane from "./src/TerminalPane.vue";
 const mock = vi.hoisted(() => ({
   paste: vi.fn(),
+  scroll: vi.fn(),
+  bottom: vi.fn(),
   focus: vi.fn(),
   invoke: vi.fn(),
 }));
@@ -31,6 +33,12 @@ vi.mock("@xterm/xterm", () => ({
     parser = { registerOscHandler: vi.fn() };
     focus = mock.focus;
     paste = mock.paste;
+    buffer = { active: { baseY: 25 } };
+    onScroll = mock.scroll;
+    scrollToBottom = mock.bottom;
+    write(_text: string, done: () => void) {
+      done();
+    }
     open() {}
     loadAddon() {}
     onResize() {}
@@ -79,6 +87,43 @@ test("终端右键区分标题和正文，复制选中内容，多行粘贴须�
     expect(w.get(".terminal-search input").element.value).toBe("demo");
     await w.get(".terminal-search input").trigger("keydown", { key: "Escape" });
     expect(w.find(".terminal-search").exists()).toBe(false);
+    const host = w.get(".host");
+    mock.scroll.mock.calls[0][0](3);
+    await flushPromises();
+    expect(w.get(".follow-output").isVisible()).toBe(true);
+    await host.trigger("keydown", {
+      ctrlKey: true,
+      shiftKey: true,
+      code: "End",
+    });
+    expect(mock.bottom).toHaveBeenCalled();
+    expect(w.find(".follow-output").exists()).toBe(false);
+    await host.trigger("keydown", {
+      ctrlKey: true,
+      shiftKey: true,
+      code: "KeyC",
+    });
+    expect(clipboard.writeText).toHaveBeenCalledWith("demo");
+    clipboard.writeText.mockClear();
+    await host.trigger("keydown", { shiftKey: true, code: "Insert" });
+    await host.trigger("keydown", {
+      ctrlKey: true,
+      shiftKey: true,
+      code: "KeyV",
+    });
+    await host.trigger("paste", {
+      clipboardData: { getData: () => "line1\nline2" },
+    });
+    expect(confirm).toHaveBeenCalledTimes(3);
+    const events = mock.invoke.mock.calls.find(
+      (c) => c[0] === "open_terminal",
+    )![1].events;
+    for (let i = 0; i < 8; i++)
+      events.onmessage({ kind: "output", value: "test" });
+    expect(mock.invoke).toHaveBeenCalledWith("terminal_event", {
+      id: 5,
+      event: { kind: "ack", count: 8 },
+    });
     await choose("header", "向左分屏");
     expect(w.emitted("split")).toEqual([["x", true]]);
     await choose(".host", "复制选中文本");

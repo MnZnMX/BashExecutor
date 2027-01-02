@@ -78,7 +78,7 @@ const fields: {
     key: "restoreSpaces",
     tab: 0,
     name: "启动时恢复上次工作区",
-    help: "正常退出时保存标签顺序、分屏、焦点、名称和启动配置。下次打开优先创建这些新会话，可能启动多个 WSL 发行版。不会恢复运行中的任务或命令。关闭此项会清除自动快照。",
+    help: "布局变化后暂存标签顺序、分屏、焦点、名称和启动配置。正常退出时保存，异常退出后询问是否恢复。下次打开优先创建这些新会话，可能启动多个 WSL 发行版。不会恢复运行中的任务或命令。关闭此项会清除自动快照。",
   },
   {
     key: "cwd",
@@ -216,7 +216,13 @@ const visible = computed(() =>
 const count = computed(
   () => fields.filter((f) => draft[f.key] !== prefs[f.key]).length,
 );
-defineExpose({ count });
+defineExpose({
+  count,
+  keys: () => {
+    page.value = 6;
+    query.value = "";
+  },
+});
 function reset() {
   for (const f of visible.value)
     Object.assign(draft, { [f.key]: defaults[f.key] });
